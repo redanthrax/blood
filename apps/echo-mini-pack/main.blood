@@ -3,13 +3,16 @@
 /// Layout facts: 512-byte header, code part at 0x200, overlay entry 0, header
 /// copy at fw_end, Rockchip CRC-32 trailer. Code loads at 0x03050000.
 /// The Echo Mini slot and custom HIFIEC container are 5 MiB: CRC sits at
-/// 0x500000 and the file is 0x500004 bytes.
+/// 0x500000 and the file is 0x500004 bytes. The updater size rule is
+/// fw_size = (fw_end + 0x104000) rounded down to 1 MiB, so a 5 MiB CRC
+/// needs fw_end at least 0x3FC000. EchoPod uses 0x44C000.
 namespace echo_mini_pack
 
 priv const CODE_BASE: u32 = 0x03050000
 priv const DATA_BASE: u32 = 0x03004000
 priv const CODE_IN_PART: u32 = 0x200
 priv const IMAGE_BYTES: u32 = 0x500000
+priv const FW_END_MIN: u32 = 0x44C000
 
 @derive(Copy)
 priv enum PackFault { BadElf, NoLoad, BadVector, Usage }
@@ -189,11 +192,19 @@ pub fn pack_elf(elf: [u8]) -> Vec<u8> fails { PackFault } {
     let data_load = code_load + (lma - CODE_BASE)
 
     let part_len = (data_load - CODE_BASE) + data.len().to_u32()
-    let fw_end = (0x200 + part_len + 0x3FFF) & ~0x3FFF
+    let payload_end = (0x200 + part_len + 0x3FFF) & ~0x3FFF
+    let fw_end = if payload_end < FW_END_MIN { FW_END_MIN } else { payload_end }
     if fw_end + 0x200 > IMAGE_BYTES { fail PackFault.NoLoad }
+    let fw_size = (fw_end + 0x104000) & ~0xFFFFF
+    if fw_size != IMAGE_BYTES { fail PackFault.NoLoad }
     let size = IMAGE_BYTES
     let img = Vec.filled(size.to_u64() + 4, 0u8)
 
+    // BCD date at 0: year, day, month. The IDB loader does not check it.
+    img[0] = 0x27
+    img[1] = 0x20
+    img[2] = 0x01
+    img[3] = 0x01
     put32(mut img, 0x0C, 0x76543210)
     img[0x10] = 'B'
     img[0x11] = 'L'
