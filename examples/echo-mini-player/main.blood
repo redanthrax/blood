@@ -84,6 +84,7 @@ priv const DMAC_CLR: u32 = 0x60000338
 priv const CRU_GATE7: u32 = 0x4018009C
 priv const GPIO0: u32 = 0x40160000
 priv const GPIO2: u32 = 0x50030000
+priv const PANEL_ID: u32 = 0x03021F98
 priv const GPIO_DR: u32 = 0x00
 priv const GPIO_DDR: u32 = 0x04
 priv const GPIO_EXT: u32 = 0x50
@@ -882,24 +883,94 @@ priv fn play_pump() needs { Mmio } {
     }
 }
 
-priv fn panel_init() needs { Mmio } {
-    wr(CRU_GATE7, 0xFFFF0000)
-    wr(VOP_TIMING, 0x00001021)
-    wr(VOP_CON, 0x00000800)
-    gpio2_out(15, true)
-    delay_ms(20)
-    gpio2_out(15, false)
-    delay_ms(20)
-    gpio2_out(15, true)
-    delay_ms(20)
+priv fn send_init_a() needs { Mmio } {
     cmd(0x11)
-    delay_ms(20)
+    delay_ms(120)
     cmd(0x36)
     dat(0x60)
     cmd(0x3A)
     dat(0x05)
     cmd(0x21)
     cmd(0x29)
+}
+priv fn send_init_b() needs { Mmio } {
+    cmd(0x11)
+    delay_ms(120)
+    cmd(0xDF)
+    dat(0x5A)
+    dat(0x69)
+    dat(0x02)
+    dat(0x01)
+    cmd(0x36)
+    dat(0x60)
+    cmd(0x3A)
+    dat(0x05)
+    cmd(0x21)
+    cmd(0x29)
+}
+priv fn panel_id() -> u32 needs { Mmio } {
+    wr(GRF_GPIO0_C, 0xFFFF0000)
+    gpio_out(GPIO0, 15)
+    gpio_bit(GPIO0, 15, false)
+    let p = 16u32
+    while p < 24 {
+        gpio_out(GPIO0, p)
+        p += 1
+    }
+    gpio_out(GPIO0, 12)
+    gpio_bit(GPIO0, 12, true)
+    gpio_out(GPIO0, 24)
+    gpio_bit(GPIO0, 24, false)
+    gpio_out(GPIO0, 25)
+    gpio_bit(GPIO0, 25, false)
+    let dr = rd(GPIO0 + GPIO_DR)
+    wr(GPIO0 + GPIO_DR, (dr & ~0x00FF0000) | (0x04 << 16))
+    delay_ms(1)
+    gpio_bit(GPIO0, 24, true)
+    p = 16
+    while p < 24 {
+        wr(GPIO0 + GPIO_DDR, rd(GPIO0 + GPIO_DDR) & ~(1 << p))
+        p += 1
+    }
+    gpio_bit(GPIO0, 25, true)
+    delay_ms(1)
+    let id = 0u32
+    let i = 0u32
+    while i < 4 {
+        gpio_bit(GPIO0, 12, false)
+        delay_ms(1)
+        id = (id << 8) | ((rd(GPIO0 + GPIO_EXT) >> 16) & 0xFF)
+        gpio_bit(GPIO0, 12, true)
+        i += 1
+    }
+    id
+}
+priv fn panel_init() -> bool needs { Mmio } {
+    wr(CRU_GATE7, 0xFFFF0000)
+    wr(VOP_TIMING, 0x00001021)
+    wr(VOP_CON, 0x00000800)
+    gpio2_out(15, true)
+    delay_ms(50)
+    gpio2_out(15, false)
+    delay_ms(150)
+    gpio2_out(15, true)
+    delay_ms(30)
+    gpio2_mux(9, 0)
+    wr(GPIO2 + GPIO_DDR, rd(GPIO2 + GPIO_DDR) & ~(1 << 9))
+    delay_us(10)
+    let sel = (rd(GPIO2 + GPIO_EXT) >> 9) & 1
+    let id = if sel == 0 { 0x66666666 } else { panel_id() }
+    w32(PANEL_ID, id)
+    let variant_b = ((id >> 16) & 0xFF) == 0xE8
+    gpio2_out(15, true)
+    delay_ms(50)
+    gpio2_out(15, false)
+    delay_ms(150)
+    gpio2_out(15, true)
+    delay_ms(120)
+    wr(VOP_CON, 0x800)
+    if variant_b { send_init_b() } else { send_init_a() }
+    variant_b
 }
 
 priv fn put_label(off: u32, text_unused: u32) needs { Mmio } {
@@ -1008,6 +1079,7 @@ pub fn main() -> u8 {
     provide { Mmio } {
         wr(WDT_CRR, 0x76)
         gpio2_out(6, true)
+        gpio2_out(4, true)
         timer_init()
         panel_init()
         seed_labels()
