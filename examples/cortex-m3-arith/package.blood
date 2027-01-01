@@ -1,0 +1,7 @@
+Package {
+    name: "cortex_m3_arith"
+    entry: "cortex_m3_arith.main"
+    ffi: Ffi {
+        symbols: ["blood_cm3_mmio_write32", "blood_cm3_clock_ns", "blood_cm3_neg_seed", "blood_cm3_bits_f32", "blood_cm3_neg_div", "blood_cm3_ulmod", "blood_cm3_lmod"]
+    }
+}

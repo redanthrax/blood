@@ -102,8 +102,20 @@ size gate for later firmware; the QEMU sample only has to fit the QEMU board.
 The Echo Mini link is `--target rknanod` and uses the RKnanoD script, with
 code at `0x03050000`. `--target cortex-m3` keeps the MPS2 map so the QEMU
 hello still boots in `qemu-system-arm`. The Cortex-M3 link does not use
-`arm-none-eabi` libgcc; 64-bit and soft-float helpers are in the freestanding
-runtime. `clock_gettime` reads SysTick.
+`arm-none-eabi` libgcc. Soft-float and 64-bit divide are integer helpers in
+the freestanding runtime (`__addsf3`, `__aeabi_uldivmod`, and the matching
+compiler-rt names). `clock_gettime` reads SysTick and counts 24-bit wraps.
+The assumed tick rate is 25 MHz, so one tick is 40 ns. That is the QEMU
+MPS2 AN385 processor clock. The Echo Mini boots near 24 MHz, so device
+nanoseconds stay uncalibrated until the board rate is selected.
+
+`std.sys.Clock` can read that monotonic clock. The other freestanding
+`std.sys` services stay unbacked on this board:
+
+- `Stdio`: QEMU UART is a runtime `write` hook. `std.sys.Stdio` still speaks POSIX descriptors, and the player has no console.
+- `Fs`: the LCD spike reads named eMMC sector ranges directly. There is no volume or directory layer for `std.sys.Fs`.
+- `Env`: bare metal has no environment block.
+- `Tty`, `Poll`, `Net`, `Dns`, `Process`, `Signals`, `Unix`, `Caps`, `HostTelemetry`, `TlsRoots`: no kernel, sockets, or process table.
 
 ## Later firmware constraints (do not implement now)
 

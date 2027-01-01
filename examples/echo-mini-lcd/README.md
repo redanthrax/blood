@@ -1,9 +1,11 @@
 # Echo Mini LCD spike
 
 Blood test screen for the Snowsky Echo Mini 320x170 panel. Near-black ground,
-blood-red marks, lowercase labels. Not the player. The same image also reads
-the key ladder, one eMMC sector, and the DAC I2C path, and it sends pixels by
-DMA. `--target rknanod` is the Echo Mini link.
+blood-red marks, lowercase labels. Not the player. The same image reads the
+key ladder, the named `idb` range at eMMC sectors 64 and 65, and clocks a PCM
+block to the CS43131 path over I2S1 and DMAC1 channel 5. Pixels go out by DMA.
+`--target rknanod` is the Echo Mini link. Pass emulator argument `1` to force
+panel variant B.
 
 ```sh
 blood build --dev blood.drive.main -o /tmp/blood-new

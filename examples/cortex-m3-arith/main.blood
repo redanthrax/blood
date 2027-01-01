@@ -1,0 +1,135 @@
+/// QEMU proof for Cortex-M3 soft-float, 64-bit divide, and the SysTick clock.
+namespace cortex_m3_arith
+
+priv extern service Board {
+    fn write(addr: u32, value: u32) = "blood_cm3_mmio_write32"
+    fn clock_ns() -> u64 = "blood_cm3_clock_ns"
+    fn neg_seed() -> i64 = "blood_cm3_neg_seed"
+    fn bits_f32(bits: u32) -> f32 = "blood_cm3_bits_f32"
+    fn neg_div() -> i64 = "blood_cm3_neg_div"
+    fn ulmod(a: u64, b: u64) -> u64 = "blood_cm3_ulmod"
+    fn lmod(a: i64, b: i64) -> i64 = "blood_cm3_lmod"
+}
+
+priv fn uart_byte(b: u32) needs { Board } {
+    Board.write(0x40004008, 1)
+    Board.write(0x40004000, b)
+}
+
+priv fn uart_float_ok() needs { Board } {
+    uart_byte(102)
+    uart_byte(108)
+    uart_byte(111)
+    uart_byte(97)
+    uart_byte(116)
+    uart_byte(32)
+    uart_byte(97)
+    uart_byte(100)
+    uart_byte(100)
+    uart_byte(32)
+    uart_byte(109)
+    uart_byte(117)
+    uart_byte(108)
+    uart_byte(32)
+    uart_byte(100)
+    uart_byte(105)
+    uart_byte(118)
+    uart_byte(32)
+    uart_byte(111)
+    uart_byte(107)
+    uart_byte(10)
+}
+
+priv fn uart_div_ok() needs { Board } {
+    uart_byte(100)
+    uart_byte(105)
+    uart_byte(118)
+    uart_byte(54)
+    uart_byte(52)
+    uart_byte(32)
+    uart_byte(117)
+    uart_byte(110)
+    uart_byte(115)
+    uart_byte(105)
+    uart_byte(103)
+    uart_byte(110)
+    uart_byte(101)
+    uart_byte(100)
+    uart_byte(32)
+    uart_byte(115)
+    uart_byte(105)
+    uart_byte(103)
+    uart_byte(110)
+    uart_byte(101)
+    uart_byte(100)
+    uart_byte(32)
+    uart_byte(111)
+    uart_byte(107)
+    uart_byte(10)
+}
+
+priv fn uart_clock_ok() needs { Board } {
+    uart_byte(99)
+    uart_byte(108)
+    uart_byte(111)
+    uart_byte(99)
+    uart_byte(107)
+    uart_byte(32)
+    uart_byte(109)
+    uart_byte(111)
+    uart_byte(110)
+    uart_byte(111)
+    uart_byte(116)
+    uart_byte(111)
+    uart_byte(110)
+    uart_byte(105)
+    uart_byte(99)
+    uart_byte(32)
+    uart_byte(119)
+    uart_byte(114)
+    uart_byte(97)
+    uart_byte(112)
+    uart_byte(32)
+    uart_byte(111)
+    uart_byte(107)
+    uart_byte(10)
+}
+
+pub fn main() -> u8 {
+    provide { Board } {
+        let a = Board.bits_f32(0x3FC00000)
+        let b = Board.bits_f32(0x40100000)
+        let sum = a + b
+        let prod = a * b
+        let quot = b / a
+        if sum != Board.bits_f32(0x40700000) || prod != Board.bits_f32(0x40580000) || quot != Board.bits_f32(0x3FC00000) { return 1 }
+        uart_float_ok()
+
+        let n = 1000000000000u64 + Board.clock_ns()
+        let d = 5u64 + Board.clock_ns() % 3u64
+        let uq = n / d
+        let ur = n % d
+        if d < 5u64 || d > 7u64 || ur >= d || uq * d + ur != n || uq == 0u64 { return 2 }
+        if Board.ulmod(n, d) != ur { return 2 }
+        let sn = Board.neg_seed()
+        let sd = Board.neg_div()
+        let sq = sn / sd
+        let sr = sn % sd
+        if sn >= 0i64 || sd >= 0i64 || sq <= 0i64 || sr > 0i64 || sq * sd + sr != sn { return 3 }
+        if Board.lmod(sn, sd) != sr { return 3 }
+        uart_div_ok()
+
+        let t0 = Board.clock_ns()
+        let spins = 0u32
+        let t1 = t0
+        while t1 < t0 + 700000000u64 && spins < 20000000u32 {
+            t1 = Board.clock_ns()
+            spins += 1
+        }
+        if t1 <= t0 { return 5 }
+        if t1 < t0 + 700000000u64 { return 6 }
+        uart_clock_ok()
+        0u8
+    }
+    0u8
+}

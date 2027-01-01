@@ -55,6 +55,12 @@ priv const SARADC_STAS: u32 = 0x400D0004
 priv const SARADC_CTRL: u32 = 0x400D0008
 priv const MSHC: u32 = 0x60030000
 priv const I2C0: u32 = 0x40040000
+priv const I2S1: u32 = 0x40030000
+priv const I2S_TXDR: u32 = 0x40030024
+priv const DMA_CH5: u32 = 0x600001B8
+priv const STORE_BUF: u32 = 0x03021000
+priv const PCM_BUF: u32 = 0x03022000
+priv const PCM_WORDS: u32 = 64
 
 priv fn wr(addr: u32, value: u32) needs { Mmio } { Mmio.write(addr, value) }
 priv fn rd(addr: u32) -> u32 needs { Mmio } { Mmio.read(addr) }
@@ -417,12 +423,26 @@ priv fn mshc_cmd(idx: u32, arg: u32, flags: u32) -> bool needs { Mmio } {
     (rd(MSHC + 0x44) & 4) != 0
 }
 
-priv fn storage_idb() -> bool needs { Mmio } {
+priv fn storage_read_sector(sector: u32, dest: u32) -> bool needs { Mmio } {
     wr(MSHC + 0x1C, 512)
     wr(MSHC + 0x20, 512)
-    if !mshc_cmd(17, 64, 0x40 | 0x100 | 0x200) { return false }
-    let word = rd(MSHC + 0x200)
-    word == 0xFCDC8C3B
+    if !mshc_cmd(17, sector, 0x40 | 0x100 | 0x200) { return false }
+    let i = 0u32
+    while i < 128 {
+        wr(dest + i * 4, rd(MSHC + 0x200))
+        i += 1
+    }
+    true
+}
+
+/// Named on-device ranges. `idb` is the two-sector ID block at sector 64.
+priv fn storage_read_named(name_idb: bool) -> bool needs { Mmio } {
+    if !name_idb { return false }
+    if !storage_read_sector(64, STORE_BUF) { return false }
+    if !storage_read_sector(65, STORE_BUF + 512) { return false }
+    let magic = rd(STORE_BUF)
+    let tag = rd(STORE_BUF + 512)
+    magic == 0xFCDC8C3B && tag == 0x4543484F
 }
 
 priv fn i2c_write(dev: u32, reg: u32, val: u32) -> bool needs { Mmio } {
@@ -442,7 +462,29 @@ priv fn audio_start() -> bool needs { Mmio } {
     wr(I2C0 + 0x04, 0x000E000E)
     let a = i2c_write(0x60, 0x020000, 0xF6)
     let b = i2c_write(0x66, 0x020000, 0xF6)
-    a && b
+    if !(a && b) { return false }
+    wr(I2S1 + 0x1C, 0)
+    wr(I2S1 + 0x20, 1)
+    wr(I2S1 + 0x00, 0x401F)
+    wr(I2S1 + 0x08, 0x00071F00)
+    let i = 0u32
+    while i < PCM_WORDS {
+        wr(PCM_BUF + i * 4, 0x10001000 + i)
+        i += 1
+    }
+    wr(DMAC_CFGREG, 1)
+    wr(DMA_CH5 + 0x00, PCM_BUF)
+    wr(DMA_CH5 + 0x08, I2S_TXDR)
+    wr(DMA_CH5 + 0x18, 0x00100124 | (2 << 11) | (2 << 14) | (1 << 25))
+    wr(DMA_CH5 + 0x1C, PCM_WORDS)
+    wr(DMA_CH5 + 0x40, 0x840)
+    wr(DMA_CH5 + 0x44, 0x1007)
+    wr(DMA_CH5 + 0x10, 0)
+    wr(DMAC_CHEN, 0x2020)
+    wr(I2S1 + 0x1C, 1)
+    let spins = 0u32
+    while (rd(DMAC_CHEN) & 0x20) != 0 && spins < 100000 { spins += 1 }
+    true
 }
 
 pub fn main() -> u8 {
@@ -452,7 +494,7 @@ pub fn main() -> u8 {
         timer_init()
         let panel_b = panel_init()
         let key = key_read()
-        let idb = storage_idb()
+        let idb = storage_read_named(true)
         let dac = audio_start()
         paint(panel_b, key, idb, dac)
         gpio2_out(4, true)
