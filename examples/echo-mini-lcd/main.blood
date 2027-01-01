@@ -1,8 +1,6 @@
-/// Echo Mini LCD spike: a Blood test screen on the 320x170 panel.
+/// Echo Mini board spike: panel, timer, DMA, buttons, storage read, audio path.
 ///
-/// Hardware facts from echo-mini-newfw (MIT): VOP at 0x60070000, 8-bit MCU bus,
-/// row offset 35, RGB565, backlight GPIO2.4, panel reset GPIO2.15.
-/// This is a test screen, not the player.
+/// Hardware facts from echo-mini-newfw (MIT) and EchoPod docs. Not the player.
 namespace echo_mini_lcd
 
 priv extern service Mmio {
@@ -13,41 +11,105 @@ priv extern service Mmio {
 priv const LCD_W: u32 = 320
 priv const LCD_H: u32 = 170
 priv const ROW_OFF: u32 = 35
-
 priv const GROUND: u32 = 0x0841
 priv const BLOOD: u32 = 0xD8E7
 priv const INK: u32 = 0xF79E
 priv const MUTED: u32 = 0x5AEB
+priv const ROWBUF: u32 = 0x03020000
 
 priv const VOP_CON: u32 = 0x60070000
 priv const VOP_TIMING: u32 = 0x60070008
+priv const VOP_LCD_SIZE: u32 = 0x6007000C
+priv const VOP_FIFO_WM: u32 = 0x60070010
+priv const VOP_INT_CLEAR: u32 = 0x6007001C
 priv const VOP_CMD: u32 = 0x60070028
 priv const VOP_DATA: u32 = 0x6007002C
+priv const DMAC_SAR: u32 = 0x60000000
+priv const DMAC_DAR: u32 = 0x60000008
+priv const DMAC_LLP: u32 = 0x60000010
+priv const DMAC_CTL: u32 = 0x60000018
+priv const DMAC_CTLH: u32 = 0x6000001C
+priv const DMAC_CFG: u32 = 0x60000040
+priv const DMAC_CFGH: u32 = 0x60000044
+priv const DMAC_CFGREG: u32 = 0x60000398
+priv const DMAC_CHEN: u32 = 0x600003A0
+priv const DMAC_CLR: u32 = 0x60000338
 priv const CRU_GATE7: u32 = 0x4018009C
-priv const GPIO2_DR: u32 = 0x50030000
-priv const GPIO2_DDR: u32 = 0x50030004
+priv const GPIO0: u32 = 0x40160000
+priv const GPIO2: u32 = 0x50030000
+priv const GPIO_DR: u32 = 0x00
+priv const GPIO_DDR: u32 = 0x04
+priv const GPIO_EXT: u32 = 0x50
+priv const GRF_GPIO0_C: u32 = 0x50010008
+priv const GRF_GPIO2_B: u32 = 0x50010044
 priv const GRF_GPIO2_C: u32 = 0x50010048
 priv const WDT_CRR: u32 = 0x4012000C
+priv const SYST_CSR: u32 = 0xE000E010
+priv const SYST_RVR: u32 = 0xE000E014
+priv const SYST_CVR: u32 = 0xE000E018
+priv const TIMER1_CTRL: u32 = 0x400E0030
+priv const TIMER1_LOAD: u32 = 0x400E0020
+priv const TIMER1_CUR: u32 = 0x400E0028
+priv const SARADC_DATA: u32 = 0x400D0000
+priv const SARADC_STAS: u32 = 0x400D0004
+priv const SARADC_CTRL: u32 = 0x400D0008
+priv const MSHC: u32 = 0x60030000
+priv const I2C0: u32 = 0x40040000
 
 priv fn wr(addr: u32, value: u32) needs { Mmio } { Mmio.write(addr, value) }
 priv fn rd(addr: u32) -> u32 needs { Mmio } { Mmio.read(addr) }
 
-priv fn spin(n: u32) needs { Mmio } {
+priv fn timer_init() needs { Mmio } {
+    wr(SYST_RVR, 0xFFFFFF)
+    wr(SYST_CVR, 0)
+    wr(SYST_CSR, 5)
+    wr(TIMER1_CTRL, 0)
+    wr(TIMER1_LOAD, 0xFFFFFFFF)
+    wr(TIMER1_CTRL, 1)
+}
+
+priv fn cycles() -> u32 needs { Mmio } {
+    0xFFFFFF - (rd(SYST_CVR) & 0xFFFFFF)
+}
+
+priv fn delay_us(us: u32) needs { Mmio } {
+    let start = cycles()
+    let need = us * 24
+    loop {
+        let now = cycles()
+        let elapsed = if now >= start { now - start } else { (0xFFFFFF - start) + now }
+        if elapsed >= need { break }
+        wr(WDT_CRR, 0x76)
+    }
+}
+
+priv fn delay_ms(ms: u32) needs { Mmio } {
     let i = 0u32
-    while i < n {
-        let seen = rd(0xE000E018)
-        if seen == 0xFFFFFFFF { wr(WDT_CRR, 0x76) }
+    while i < ms {
+        delay_us(1000)
         i += 1
     }
 }
 
-priv fn gpio2_out(pin: u32, high: bool) needs { Mmio } {
+priv fn gpio_bit(base: u32, pin: u32, high: bool) needs { Mmio } {
+    let dr = rd(base + GPIO_DR)
+    if high { wr(base + GPIO_DR, dr | (1 << pin)) } else { wr(base + GPIO_DR, dr & ~(1 << pin)) }
+}
+
+priv fn gpio_out(base: u32, pin: u32) needs { Mmio } {
+    wr(base + GPIO_DDR, rd(base + GPIO_DDR) | (1 << pin))
+}
+
+priv fn gpio2_mux(pin: u32, func: u32) needs { Mmio } {
+    let reg = if pin < 8 { GRF_GPIO2_B } else { GRF_GPIO2_C }
     let sh = (pin & 7) * 2
-    wr(GRF_GPIO2_C, (3 << (16 + sh)))
-    let ddr = rd(GPIO2_DDR) | (1 << pin)
-    wr(GPIO2_DDR, ddr)
-    let dr = rd(GPIO2_DR)
-    if high { wr(GPIO2_DR, dr | (1 << pin)) } else { wr(GPIO2_DR, dr & ~(1 << pin)) }
+    wr(reg, (3 << (16 + sh)) | (func << sh))
+}
+
+priv fn gpio2_out(pin: u32, high: bool) needs { Mmio } {
+    gpio2_mux(pin, 0)
+    gpio_out(GPIO2, pin)
+    gpio_bit(GPIO2, pin, high)
 }
 
 priv fn cmd(c: u32) needs { Mmio } { wr(VOP_CMD, c) }
@@ -69,23 +131,56 @@ priv fn window(x0: u32, y0: u32, x1: u32, y1: u32) needs { Mmio } {
     cmd(0x2C)
 }
 
-priv fn pixel(color: u32) needs { Mmio } {
-    dat(color >> 8)
-    dat(color)
+priv fn dma_row(y: u32) needs { Mmio } {
+    window(0, y, LCD_W - 1, y)
+    wr(VOP_INT_CLEAR, 7)
+    wr(VOP_FIFO_WM, 0x808)
+    wr(VOP_LCD_SIZE, LCD_W - 1)
+    wr(VOP_CON, 0x16)
+    wr(CRU_GATE7, 0xFFFF0000)
+    wr(DMAC_CHEN, 0x100)
+    wr(DMAC_CLR, 1)
+    wr(DMAC_SAR, ROWBUF)
+    wr(DMAC_DAR, VOP_DATA)
+    wr(DMAC_CFG, 0x800)
+    wr(DMAC_CFGH, 0x7007)
+    wr(DMAC_CTL, 0x00100124 | (3 << 11) | (3 << 14) | (1 << 25))
+    wr(DMAC_CTLH, LCD_W / 2)
+    wr(DMAC_LLP, 0)
+    wr(DMAC_CFGREG, 1)
+    wr(DMAC_CHEN, 0x101)
+    let spins = 0u32
+    while (rd(DMAC_CHEN) & 1) != 0 && spins < 100000 {
+        spins += 1
+    }
+    delay_us(20)
+    wr(VOP_CON, 0x800)
 }
 
-priv fn fill(x: u32, y: u32, w: u32, h: u32, color: u32) needs { Mmio } {
-    if w == 0 || h == 0 { return }
-    window(x, y, x + w - 1, y + h - 1)
-    let n = w * h
-    let i = 0u32
-    while i < n {
-        pixel(color)
-        i += 1
+priv fn row_pixel(x: u32, color: u32) needs { Mmio } {
+    let addr = ROWBUF + x * 2
+    let word_addr = addr & ~3
+    let cur = rd(word_addr)
+    if (x & 1) == 0 {
+        wr(word_addr, (cur & 0xFFFF0000) | (color & 0xFFFF))
+    } else {
+        wr(word_addr, (cur & 0xFFFF) | ((color & 0xFFFF) << 16))
     }
 }
 
-/// One 5-pixel row of a 5x7 glyph. Bit 4 is the left pixel.
+priv fn fill(x: u32, y: u32, w: u32, h: u32, color: u32) needs { Mmio } {
+    let row = 0u32
+    while row < h {
+        let col = 0u32
+        while col < LCD_W {
+            row_pixel(col, if col >= x && col < x + w { color } else { GROUND })
+            col += 1
+        }
+        dma_row(y + row)
+        row += 1
+    }
+}
+
 priv fn glyph_row(ch: u8, row: u32) -> u32 {
     if row > 6 { return 0 }
     glyph_pick(ch, row)
@@ -97,8 +192,6 @@ priv fn glyph_pick(ch: u8, row: u32) -> u32 {
     if ch == 'c' { return row_of(row, [0x00, 0x00, 0x0F, 0x10, 0x10, 0x10, 0x0F]) }
     if ch == 'd' { return row_of(row, [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F]) }
     if ch == 'e' { return row_of(row, [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E]) }
-    if ch == 'f' { return row_of(row, [0x06, 0x08, 0x1C, 0x08, 0x08, 0x08, 0x08]) }
-    if ch == 'g' { return row_of(row, [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E]) }
     if ch == 'h' { return row_of(row, [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11]) }
     if ch == 'i' { return row_of(row, [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E]) }
     if ch == 'k' { return row_of(row, [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12]) }
@@ -110,11 +203,6 @@ priv fn glyph_pick(ch: u8, row: u32) -> u32 {
     if ch == 'r' { return row_of(row, [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10]) }
     if ch == 's' { return row_of(row, [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E]) }
     if ch == 't' { return row_of(row, [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06]) }
-    if ch == 'u' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D]) }
-    if ch == 'v' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04]) }
-    if ch == 'w' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A]) }
-    if ch == 'x' { return row_of(row, [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11]) }
-    if ch == 'y' { return row_of(row, [0x00, 0x11, 0x11, 0x0F, 0x01, 0x11, 0x0E]) }
     if ch == '0' { return row_of(row, [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E]) }
     if ch == '1' { return row_of(row, [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E]) }
     if ch == '2' { return row_of(row, [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F]) }
@@ -125,140 +213,251 @@ priv fn glyph_pick(ch: u8, row: u32) -> u32 {
 
 priv fn row_of(row: u32, rows: [u32; 7]) -> u32 { rows[row] }
 
-priv fn draw_char(x: u32, y: u32, ch: u8, fg: u32, bg: u32) needs { Mmio } {
-    let row = 0u32
-    while row < 7 {
-        let bits = glyph_row(ch, row)
-        let col = 0u32
-        while col < 5 {
-            let on = (bits & (1 << (4 - col))) != 0
-            fill(x + col, y + row, 1, 1, if on { fg } else { bg })
-            col += 1
-        }
-        row += 1
+priv fn draw_char_row(x: u32, ch: u8, glyph_y: u32, fg: u32, bg: u32) needs { Mmio } {
+    let bits = glyph_row(ch, glyph_y)
+    let col = 0u32
+    while col < 5 {
+        let on = (bits & (1 << (4 - col))) != 0
+        row_pixel(x + col, if on { fg } else { bg })
+        col += 1
     }
 }
 
-
-
-priv fn drop_mark(x: u32, y: u32) needs { Mmio } {
-    fill(x + 3, y, 2, 2, BLOOD)
-    fill(x + 2, y + 2, 4, 2, BLOOD)
-    fill(x + 1, y + 4, 6, 3, BLOOD)
-    fill(x + 2, y + 7, 4, 2, BLOOD)
+priv fn paint_row(y: u32, panel_b: bool, key: u32, idb: bool, dac: bool) needs { Mmio } {
+    let x = 0u32
+    while x < LCD_W {
+        let edge = y < 3 || y >= LCD_H - 3
+        row_pixel(x, if edge { BLOOD } else { GROUND })
+        x += 1
+    }
+    if y >= 16 && y < 23 {
+        draw_char_row(28, 'b', y - 16, BLOOD, GROUND)
+        draw_char_row(34, 'l', y - 16, BLOOD, GROUND)
+        draw_char_row(40, 'o', y - 16, BLOOD, GROUND)
+        draw_char_row(46, 'o', y - 16, BLOOD, GROUND)
+        draw_char_row(52, 'd', y - 16, BLOOD, GROUND)
+    }
+    if y >= 40 && y < 52 {
+        let x0 = 12u32
+        while x0 < 90 {
+            row_pixel(x0, BLOOD)
+            x0 += 1
+        }
+    }
+    if y >= 42 && y < 49 {
+        draw_char_row(16, 'l', y - 42, GROUND, BLOOD)
+        draw_char_row(22, 'c', y - 42, GROUND, BLOOD)
+        draw_char_row(28, 'd', y - 42, GROUND, BLOOD)
+        draw_char_row(40, 's', y - 42, GROUND, BLOOD)
+        draw_char_row(46, 'p', y - 42, GROUND, BLOOD)
+        draw_char_row(52, 'i', y - 42, GROUND, BLOOD)
+        draw_char_row(58, 'k', y - 42, GROUND, BLOOD)
+        draw_char_row(64, 'e', y - 42, GROUND, BLOOD)
+    }
+    if y >= 64 && y < 71 {
+        draw_char_row(12, 'p', y - 64, INK, GROUND)
+        draw_char_row(18, 'a', y - 64, INK, GROUND)
+        draw_char_row(24, 'n', y - 64, INK, GROUND)
+        draw_char_row(30, 'e', y - 64, INK, GROUND)
+        draw_char_row(36, 'l', y - 64, INK, GROUND)
+        draw_char_row(48, if panel_b { 'b' } else { 'a' }, y - 64, BLOOD, GROUND)
+    }
+    if y >= 80 && y < 87 {
+        draw_char_row(12, 'k', y - 80, MUTED, GROUND)
+        draw_char_row(18, 'e', y - 80, MUTED, GROUND)
+        draw_char_row(24, 'y', y - 80, MUTED, GROUND)
+        draw_char_row(36, key_glyph(key), y - 80, INK, GROUND)
+    }
+    if y >= 96 && y < 103 {
+        draw_char_row(12, 'i', y - 96, MUTED, GROUND)
+        draw_char_row(18, 'd', y - 96, MUTED, GROUND)
+        draw_char_row(24, 'b', y - 96, MUTED, GROUND)
+        draw_char_row(36, if idb { 'o' } else { 'x' }, y - 96, INK, GROUND)
+        draw_char_row(48, 'd', y - 96, MUTED, GROUND)
+        draw_char_row(54, 'a', y - 96, MUTED, GROUND)
+        draw_char_row(60, 'c', y - 96, MUTED, GROUND)
+        draw_char_row(72, if dac { 'o' } else { 'x' }, y - 96, INK, GROUND)
+    }
+    if y == 120 {
+        let x1 = 12u32
+        while x1 < 308 {
+            row_pixel(x1, BLOOD)
+            x1 += 1
+        }
+    }
+    dma_row(y)
 }
 
-priv fn panel_init() needs { Mmio } {
-    wr(CRU_GATE7, 0xFFFF0000)
-    wr(VOP_TIMING, 0x00001021)
-    wr(VOP_CON, 0x00000800)
-    gpio2_out(15, true)
-    spin(40000)
-    gpio2_out(15, false)
-    spin(80000)
-    gpio2_out(15, true)
-    spin(80000)
+priv fn key_glyph(key: u32) -> u8 {
+    if key == 1 { return '1' }
+    if key == 2 { return '2' }
+    if key == 3 { return '3' }
+    '0'
+}
+
+priv fn paint(panel_b: bool, key: u32, idb: bool, dac: bool) needs { Mmio } {
+    let y = 0u32
+    while y < LCD_H {
+        paint_row(y, panel_b, key, idb, dac)
+        y += 1
+    }
+}
+
+priv fn send_init_a() needs { Mmio } {
     cmd(0x11)
-    spin(80000)
+    delay_ms(120)
     cmd(0x36)
     dat(0x60)
     cmd(0x3A)
     dat(0x05)
     cmd(0x21)
     cmd(0x29)
-    cmd(0x2C)
 }
 
-
-priv fn label_blood(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, 'b', BLOOD, GROUND)
-    draw_char(x + 6, y, 'l', BLOOD, GROUND)
-    draw_char(x + 12, y, 'o', BLOOD, GROUND)
-    draw_char(x + 18, y, 'o', BLOOD, GROUND)
-    draw_char(x + 24, y, 'd', BLOOD, GROUND)
+priv fn send_init_b() needs { Mmio } {
+    cmd(0x11)
+    delay_ms(120)
+    cmd(0xDF)
+    dat(0x5A)
+    dat(0x69)
+    dat(0x02)
+    dat(0x01)
+    cmd(0x36)
+    dat(0x60)
+    cmd(0x3A)
+    dat(0x05)
+    cmd(0x21)
+    cmd(0x29)
 }
 
-priv fn label_spike(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, 'l', GROUND, BLOOD)
-    draw_char(x + 6, y, 'c', GROUND, BLOOD)
-    draw_char(x + 12, y, 'd', GROUND, BLOOD)
-    draw_char(x + 24, y, 's', GROUND, BLOOD)
-    draw_char(x + 30, y, 'p', GROUND, BLOOD)
-    draw_char(x + 36, y, 'i', GROUND, BLOOD)
-    draw_char(x + 42, y, 'k', GROUND, BLOOD)
-    draw_char(x + 48, y, 'e', GROUND, BLOOD)
+priv fn panel_id() -> u32 needs { Mmio } {
+    wr(GRF_GPIO0_C, 0xFFFF0000)
+    gpio_out(GPIO0, 15)
+    gpio_bit(GPIO0, 15, false)
+    let p = 16u32
+    while p < 24 {
+        gpio_out(GPIO0, p)
+        p += 1
+    }
+    gpio_out(GPIO0, 12)
+    gpio_bit(GPIO0, 12, true)
+    gpio_out(GPIO0, 24)
+    gpio_bit(GPIO0, 24, false)
+    gpio_out(GPIO0, 25)
+    gpio_bit(GPIO0, 25, false)
+    let dr = rd(GPIO0 + GPIO_DR)
+    wr(GPIO0 + GPIO_DR, (dr & ~0x00FF0000) | (0x04 << 16))
+    delay_ms(1)
+    gpio_bit(GPIO0, 24, true)
+    p = 16
+    while p < 24 {
+        wr(GPIO0 + GPIO_DDR, rd(GPIO0 + GPIO_DDR) & ~(1 << p))
+        p += 1
+    }
+    gpio_bit(GPIO0, 25, true)
+    delay_ms(1)
+    let id = 0u32
+    let i = 0u32
+    while i < 4 {
+        gpio_bit(GPIO0, 12, false)
+        delay_ms(1)
+        id = (id << 8) | ((rd(GPIO0 + GPIO_EXT) >> 16) & 0xFF)
+        gpio_bit(GPIO0, 12, true)
+        i += 1
+    }
+    id
 }
 
-priv fn label_echo(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, 'e', INK, GROUND)
-    draw_char(x + 6, y, 'c', INK, GROUND)
-    draw_char(x + 12, y, 'h', INK, GROUND)
-    draw_char(x + 18, y, 'o', INK, GROUND)
-    draw_char(x + 30, y, 'm', INK, GROUND)
-    draw_char(x + 36, y, 'i', INK, GROUND)
-    draw_char(x + 42, y, 'n', INK, GROUND)
-    draw_char(x + 48, y, 'i', INK, GROUND)
+priv fn panel_init() -> bool needs { Mmio } {
+    wr(CRU_GATE7, 0xFFFF0000)
+    wr(VOP_TIMING, 0x00001021)
+    wr(VOP_CON, 0x00000800)
+    gpio2_out(15, true)
+    delay_ms(50)
+    gpio2_out(15, false)
+    delay_ms(150)
+    gpio2_out(15, true)
+    delay_ms(30)
+    gpio2_mux(9, 0)
+    wr(GPIO2 + GPIO_DDR, rd(GPIO2 + GPIO_DDR) & ~(1 << 9))
+    delay_us(10)
+    let sel = (rd(GPIO2 + GPIO_EXT) >> 9) & 1
+    let id = panel_id()
+    let variant_b = sel != 0 && ((id >> 16) & 0xFF) == 0xE8
+    gpio2_out(15, true)
+    delay_ms(50)
+    gpio2_out(15, false)
+    delay_ms(150)
+    gpio2_out(15, true)
+    delay_ms(120)
+    wr(VOP_CON, 0x800)
+    if variant_b { send_init_b() } else { send_init_a() }
+    variant_b
 }
 
-priv fn label_size(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, '3', MUTED, GROUND)
-    draw_char(x + 6, y, '2', MUTED, GROUND)
-    draw_char(x + 12, y, '0', MUTED, GROUND)
-    draw_char(x + 24, y, 'x', MUTED, GROUND)
-    draw_char(x + 36, y, '1', MUTED, GROUND)
-    draw_char(x + 42, y, '7', MUTED, GROUND)
-    draw_char(x + 48, y, '0', MUTED, GROUND)
+priv fn key_read() -> u32 needs { Mmio } {
+    wr(SARADC_CTRL, (rd(SARADC_CTRL) & ~7) | 0x10 | 1)
+    let n = 0u32
+    while (rd(SARADC_STAS) & 1) == 0 && n < 1000 { n += 1 }
+    let v = rd(SARADC_DATA) & 0x3FF
+    if v < 64 { return 1 }
+    if v < 198 { return 2 }
+    if v < 327 { return 3 }
+    0
 }
 
-priv fn label_test(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, 't', MUTED, GROUND)
-    draw_char(x + 6, y, 'e', MUTED, GROUND)
-    draw_char(x + 12, y, 's', MUTED, GROUND)
-    draw_char(x + 18, y, 't', MUTED, GROUND)
-    draw_char(x + 30, y, 's', MUTED, GROUND)
-    draw_char(x + 36, y, 'c', MUTED, GROUND)
-    draw_char(x + 42, y, 'r', MUTED, GROUND)
-    draw_char(x + 48, y, 'e', MUTED, GROUND)
-    draw_char(x + 54, y, 'e', MUTED, GROUND)
-    draw_char(x + 60, y, 'n', MUTED, GROUND)
+priv fn mshc_cmd(idx: u32, arg: u32, flags: u32) -> bool needs { Mmio } {
+    wr(MSHC + 0x44, 0xFFFFFFFF)
+    wr(MSHC + 0x28, arg)
+    wr(MSHC + 0x2C, 0x80000000 | 0x20000000 | 0x2000 | flags | idx)
+    let n = 0u32
+    while (rd(MSHC + 0x2C) & 0x80000000) != 0 && n < 100000 { n += 1 }
+    n = 0
+    while (rd(MSHC + 0x44) & 4) == 0 && n < 100000 { n += 1 }
+    (rd(MSHC + 0x44) & 4) != 0
 }
 
-priv fn label_near(x: u32, y: u32) needs { Mmio } {
-    draw_char(x, y, 'n', MUTED, GROUND)
-    draw_char(x + 6, y, 'e', MUTED, GROUND)
-    draw_char(x + 12, y, 'a', MUTED, GROUND)
-    draw_char(x + 18, y, 'r', MUTED, GROUND)
-    draw_char(x + 30, y, 'b', MUTED, GROUND)
-    draw_char(x + 36, y, 'l', MUTED, GROUND)
-    draw_char(x + 42, y, 'a', MUTED, GROUND)
-    draw_char(x + 48, y, 'c', MUTED, GROUND)
-    draw_char(x + 54, y, 'k', MUTED, GROUND)
+priv fn storage_idb() -> bool needs { Mmio } {
+    wr(MSHC + 0x1C, 512)
+    wr(MSHC + 0x20, 512)
+    if !mshc_cmd(17, 64, 0x40 | 0x100 | 0x200) { return false }
+    let word = rd(MSHC + 0x200)
+    word == 0xFCDC8C3B
 }
 
-priv fn paint() needs { Mmio } {
-    fill(0, 0, LCD_W, LCD_H, GROUND)
-    fill(0, 0, LCD_W, 3, BLOOD)
-    fill(0, LCD_H - 3, LCD_W, 3, BLOOD)
-    drop_mark(12, 16)
-    label_blood(28, 18)
-    fill(12, 40, 78, 12, BLOOD)
-    label_spike(16, 42)
-    label_echo(12, 64)
-    label_size(12, 80)
-    label_test(12, 96)
-    fill(12, 120, 296, 1, BLOOD)
-    label_near(12, 132)
+priv fn i2c_write(dev: u32, reg: u32, val: u32) -> bool needs { Mmio } {
+    wr(I2C0 + 0x1C, 0x7F)
+    wr(I2C0 + 0x00, 0x09)
+    wr(I2C0 + 0x100, dev | ((reg >> 16) & 0xFF) << 8 | ((reg >> 8) & 0xFF) << 16 | (reg & 0xFF) << 24)
+    wr(I2C0 + 0x104, 1 | (val << 8))
+    wr(I2C0 + 0x10, 6)
+    let n = 0u32
+    while (rd(I2C0 + 0x1C) & 4) == 0 && n < 10000 { n += 1 }
+    wr(I2C0 + 0x00, 0x11)
+    (rd(I2C0 + 0x1C) & 0x40) == 0
+}
+
+priv fn audio_start() -> bool needs { Mmio } {
+    wr(GRF_GPIO2_C, 0x00030000)
+    wr(I2C0 + 0x04, 0x000E000E)
+    let a = i2c_write(0x60, 0x020000, 0xF6)
+    let b = i2c_write(0x66, 0x020000, 0xF6)
+    a && b
 }
 
 pub fn main() -> u8 {
     provide { Mmio } {
         wr(WDT_CRR, 0x76)
         gpio2_out(6, true)
-        panel_init()
-        paint()
+        timer_init()
+        let panel_b = panel_init()
+        let key = key_read()
+        let idb = storage_idb()
+        let dac = audio_start()
+        paint(panel_b, key, idb, dac)
         gpio2_out(4, true)
         loop {
-            spin(100000)
+            delay_ms(20)
             if rd(WDT_CRR) == 0xFFFFFFFF { return 1 }
         }
     }

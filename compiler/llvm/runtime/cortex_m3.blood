@@ -48,10 +48,57 @@ pub fn emit_cortex_m3_rt_ir(rt: RtInput) -> str fails { BodyGap } {
         "define hidden ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0 {\nentry:\n  call void @llvm.memmove.p0.p0.i32(ptr %dst, ptr %src, i32 %n, i1 false)\n  ret ptr %dst\n}\n",
         "define hidden ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0 {\nentry:\n  %r = call ptr @memcpy(ptr %dst, ptr %src, i32 %n)\n  ret ptr %r\n}\n",
     )
-    let with_start = replaced.clone()
+    let with_clock = replaced.replace(
+        "define hidden i32 @clock_gettime(i32 %clk, ptr %ts) #0 {\nentry:\n  %has = icmp ne ptr %ts, null\n  br i1 %has, label %fill, label %done\nfill:\n  store i64 0, ptr %ts, align 8\n  %nsp = getelementptr inbounds i8, ptr %ts, i32 8\n  store i64 0, ptr %nsp, align 8\n  br label %done\ndone:\n  ret i32 0\n}\n",
+        cortex_m3_clock_ir(),
+    )
+    let with_start = with_clock.clone()
     with_start.push(cortex_m3_mmio_ir())
+    with_start.push(cortex_m3_helpers_ir())
     with_start.push(cortex_m3_startup_ir())
     with_start
+}
+
+/// Board clock for `std.sys.Clock`: SysTick cycles, the timer both the QEMU board and the RKnanoD have.
+priv fn cortex_m3_clock_ir() -> str {
+    let s = "define hidden i32 @clock_gettime(i32 %clk, ptr %ts) #0 {\nentry:\n"
+    s.push("  %has = icmp ne ptr %ts, null\n  br i1 %has, label %fill, label %done\nfill:\n")
+    s.push("  %csr = inttoptr i32 3758153744 to ptr\n")
+    s.push("  %on = load volatile i32, ptr %csr, align 4\n")
+    s.push("  %need = icmp eq i32 %on, 0\n  br i1 %need, label %start, label %read\n")
+    s.push("start:\n")
+    s.push("  %rvr = inttoptr i32 3758153748 to ptr\n  store volatile i32 16777215, ptr %rvr, align 4\n")
+    s.push("  %cvr = inttoptr i32 3758153752 to ptr\n  store volatile i32 0, ptr %cvr, align 4\n")
+    s.push("  store volatile i32 5, ptr %csr, align 4\n  br label %read\nread:\n")
+    s.push("  %cvr2 = inttoptr i32 3758153752 to ptr\n")
+    s.push("  %raw = load volatile i32, ptr %cvr2, align 4\n")
+    s.push("  %cyc = sub i32 16777215, %raw\n")
+    s.push("  %wide = zext i32 %cyc to i64\n")
+    s.push("  store i64 0, ptr %ts, align 8\n")
+    s.push("  %nsp = getelementptr inbounds i8, ptr %ts, i32 8\n")
+    s.push("  %ns = mul i64 %wide, 41\n")
+    s.push("  store i64 %ns, ptr %nsp, align 8\n  br label %done\ndone:\n  ret i32 0\n}\n")
+    s
+}
+
+/// Soft-float and 64-bit helpers Clang would otherwise take from libgcc.
+priv fn cortex_m3_helpers_ir() -> str {
+    let s = "\n; Cortex-M3 compiler helpers\n"
+    s.push("define i64 @__udivdi3(i64 %a, i64 %b) #0 {\nentry:\n  %z = icmp eq i64 %b, 0\n  br i1 %z, label %zero, label %go\nzero:\n  ret i64 0\ngo:\n  %q = udiv i64 %a, %b\n  ret i64 %q\n}\n")
+    s.push("define i64 @__umoddi3(i64 %a, i64 %b) #0 {\nentry:\n  %z = icmp eq i64 %b, 0\n  br i1 %z, label %zero, label %go\nzero:\n  ret i64 0\ngo:\n  %r = urem i64 %a, %b\n  ret i64 %r\n}\n")
+    s.push("define i64 @__divdi3(i64 %a, i64 %b) #0 {\nentry:\n  %z = icmp eq i64 %b, 0\n  br i1 %z, label %zero, label %go\nzero:\n  ret i64 0\ngo:\n  %q = sdiv i64 %a, %b\n  ret i64 %q\n}\n")
+    s.push("define i64 @__moddi3(i64 %a, i64 %b) #0 {\nentry:\n  %z = icmp eq i64 %b, 0\n  br i1 %z, label %zero, label %go\nzero:\n  ret i64 0\ngo:\n  %r = srem i64 %a, %b\n  ret i64 %r\n}\n")
+    s.push("define void @__aeabi_uldivmod(i64 %a, i64 %b) #0 {\nentry:\n  %q = call i64 @__udivdi3(i64 %a, i64 %b)\n  %r = call i64 @__umoddi3(i64 %a, i64 %b)\n  ret void\n}\n")
+    s.push("define void @__aeabi_ldivmod(i64 %a, i64 %b) #0 {\nentry:\n  %q = call i64 @__divdi3(i64 %a, i64 %b)\n  %r = call i64 @__moddi3(i64 %a, i64 %b)\n  ret void\n}\n")
+    s.push("define float @__aeabi_fadd(float %a, float %b) #0 {\nentry:\n  %r = fadd float %a, %b\n  ret float %r\n}\n")
+    s.push("define float @__aeabi_fsub(float %a, float %b) #0 {\nentry:\n  %r = fsub float %a, %b\n  ret float %r\n}\n")
+    s.push("define float @__aeabi_fmul(float %a, float %b) #0 {\nentry:\n  %r = fmul float %a, %b\n  ret float %r\n}\n")
+    s.push("define float @__aeabi_fdiv(float %a, float %b) #0 {\nentry:\n  %r = fdiv float %a, %b\n  ret float %r\n}\n")
+    s.push("define double @__aeabi_dadd(double %a, double %b) #0 {\nentry:\n  %r = fadd double %a, %b\n  ret double %r\n}\n")
+    s.push("define double @__aeabi_dsub(double %a, double %b) #0 {\nentry:\n  %r = fsub double %a, %b\n  ret double %r\n}\n")
+    s.push("define double @__aeabi_dmul(double %a, double %b) #0 {\nentry:\n  %r = fmul double %a, %b\n  ret double %r\n}\n")
+    s.push("define double @__aeabi_ddiv(double %a, double %b) #0 {\nentry:\n  %r = fdiv double %a, %b\n  ret double %r\n}\n")
+    s
 }
 
 /// Volatile 32-bit MMIO hooks the Echo Mini drivers call. Addresses stay in the low 32 bits.

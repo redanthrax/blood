@@ -1868,8 +1868,6 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
                 out.push("-mcpu=cortex-m3")
                 out.push("-mfloat-abi=soft")
                 out.push("-Wl,--gc-sections")
-                out.push("-L/usr/lib/gcc/arm-none-eabi/13.2.1/thumb/nofp")
-                out.push("-lgcc")
                 return out
             }
             if !skip_gc { out.push("-Wl,--gc-sections") }

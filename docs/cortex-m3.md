@@ -99,8 +99,11 @@ Release Cortex-M3 links use:
 binary at `OUT.bin` (`llvm-objcopy -O binary`). The 157 KiB code budget is the
 size gate for later firmware; the QEMU sample only has to fit the QEMU board.
 
-Default device link uses the RKnanoD script. The QEMU sample selects the
-MPS2/LM3S map so the image can boot in `qemu-system-arm`.
+The Echo Mini link is `--target rknanod` and uses the RKnanoD script, with
+code at `0x03050000`. `--target cortex-m3` keeps the MPS2 map so the QEMU
+hello still boots in `qemu-system-arm`. The Cortex-M3 link does not use
+`arm-none-eabi` libgcc; 64-bit and soft-float helpers are in the freestanding
+runtime. `clock_gettime` reads SysTick.
 
 ## Later firmware constraints (do not implement now)
 
