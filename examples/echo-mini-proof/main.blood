@@ -5,6 +5,8 @@
 /// clears BSS while it runs at 0x0304A000. Full brightness is a GPIO drive,
 /// not PWM. The boot ROM starts the core near 24 MHz; this proof switches
 /// the PLL the same way newfw does, then lights the backlight.
+/// GPIO2 pins 0-7 use iomux 0x50010040. Set the data bit before the direction
+/// bit, so power hold is already high when the pin becomes an output.
 namespace echo_mini_proof
 
 priv extern service Mmio {
@@ -15,7 +17,7 @@ priv extern service Mmio {
 priv const GPIO2: u32 = 0x50030000
 priv const GPIO_DR: u32 = 0x00
 priv const GPIO_DDR: u32 = 0x04
-priv const GRF_GPIO2_B: u32 = 0x50010044
+priv const GRF_GPIO2_A: u32 = 0x50010040
 priv const GRF_INTER_CON0: u32 = 0x500100C4
 priv const WDT_CRR: u32 = 0x4012000C
 priv const CRU_PLL_CON0: u32 = 0x40180000
@@ -39,9 +41,10 @@ priv fn spin(n: u32) {
 
 priv fn gpio2_high(pin: u32) needs { Mmio } {
     let sh = (pin & 7) * 2
-    wr(GRF_GPIO2_B, (3 << (16 + sh)) | (0 << sh))
-    wr(GPIO2 + GPIO_DDR, rd(GPIO2 + GPIO_DDR) | (1 << pin))
+    let reg = if pin < 8 { GRF_GPIO2_A } else { 0x50010044 }
+    wr(reg, (3 << (16 + sh)) | (0 << sh))
     wr(GPIO2 + GPIO_DR, rd(GPIO2 + GPIO_DR) | (1 << pin))
+    wr(GPIO2 + GPIO_DDR, rd(GPIO2 + GPIO_DDR) | (1 << pin))
 }
 
 priv fn clock_pll_200() needs { Mmio } {
