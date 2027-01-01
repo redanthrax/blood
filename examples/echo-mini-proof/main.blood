@@ -1,0 +1,40 @@
+/// Minimal Echo Mini boot proof: power hold, backlight on, watchdog fed, hang.
+///
+/// Startup facts from echo-mini-newfw (MIT): GPIO2.6 high keeps power, GPIO2.4
+/// high is full backlight, watchdog kick is 0x76 at 0x4012000C. The IDB loader
+/// clears BSS while it runs at 0x0304A000, so the packed BSS must end before that.
+namespace echo_mini_proof
+
+priv extern service Mmio {
+    fn read(addr: u32) -> u32 = "blood_cm3_mmio_read32"
+    fn write(addr: u32, value: u32) = "blood_cm3_mmio_write32"
+}
+
+priv const GPIO2: u32 = 0x50030000
+priv const GPIO_DR: u32 = 0x00
+priv const GPIO_DDR: u32 = 0x04
+priv const GRF_GPIO2_B: u32 = 0x50010044
+priv const WDT_CRR: u32 = 0x4012000C
+
+priv fn wr(addr: u32, value: u32) needs { Mmio } { Mmio.write(addr, value) }
+priv fn rd(addr: u32) -> u32 needs { Mmio } { Mmio.read(addr) }
+
+priv fn gpio2_high(pin: u32) needs { Mmio } {
+    let sh = (pin & 7) * 2
+    wr(GRF_GPIO2_B, (3 << (16 + sh)) | (0 << sh))
+    wr(GPIO2 + GPIO_DDR, rd(GPIO2 + GPIO_DDR) | (1 << pin))
+    wr(GPIO2 + GPIO_DR, rd(GPIO2 + GPIO_DR) | (1 << pin))
+}
+
+pub fn main() -> u8 {
+    provide { Mmio } {
+        wr(WDT_CRR, 0x76)
+        gpio2_high(6)
+        gpio2_high(4)
+        loop {
+            wr(WDT_CRR, 0x76)
+            if rd(WDT_CRR) == 0xFFFFFFFF { return 1 }
+        }
+    }
+    0
+}

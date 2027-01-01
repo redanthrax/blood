@@ -119,6 +119,38 @@ priv fn image_at(loads: [Load], base: u32, limit: u32, physical: bool) -> Vec<u8
     out
 }
 
+priv fn cstr_eq(elf: [u8], at: u64, want: str) -> bool {
+    let i = 0u64
+    while i < want.len() {
+        if at + i >= elf.len() || elf[at + i] != want.byte(i) { return false }
+        i += 1
+    }
+    at + i < elf.len() && elf[at + i] == 0
+}
+
+priv fn bss_section(elf: [u8]) -> Option<(u32, u32)> {
+    if elf.len() < 52 { return .None }
+    let shoff = u32le(elf, 32).to_u64()
+    let shentsize = u16le(elf, 46).to_u64()
+    let shnum = u16le(elf, 48)
+    let shstrndx = u16le(elf, 50)
+    if shentsize < 40 || shstrndx >= shnum { return .None }
+    let str_at = shoff + shstrndx.to_u64() * shentsize
+    if str_at + 40 > elf.len() { return .None }
+    let str_off = u32le(elf, str_at + 16).to_u64()
+    let i = 0u32
+    while i < shnum {
+        let at = shoff + i.to_u64() * shentsize
+        if at + 40 > elf.len() { return .None }
+        let name = u32le(elf, at)
+        if cstr_eq(elf, str_off + name.to_u64(), ".bss") {
+            return .Some((u32le(elf, at + 12), u32le(elf, at + 20)))
+        }
+        i += 1
+    }
+    .None
+}
+
 priv fn bss_size(loads: [Load]) -> u32 {
     let bss = 0u32
     for load in loads {
@@ -148,7 +180,10 @@ pub fn pack_elf(elf: [u8]) -> Vec<u8> fails { PackFault } {
     let reset = u32le(data.view_of(), 4)
     if sp != 0x03004000 { fail PackFault.BadVector }
     if (reset & 1) == 0 { fail PackFault.BadVector }
-    let bss = bss_size(loads.view_of())
+    let bss_sec = bss_section(elf)
+    let bss_addr = if bss_sec is .Some(sec) { sec.0 } else { DATA_BASE }
+    let bss = if bss_sec is .Some(sec) { sec.1 } else { bss_size(loads.view_of()) }
+    if bss_addr + bss >= 0x0304A000 { fail PackFault.NoLoad }
     let lma = data_lma(loads.view_of())?
     let code_load = CODE_BASE + CODE_IN_PART
     let data_load = code_load + (lma - CODE_BASE)
@@ -190,7 +225,7 @@ pub fn pack_elf(elf: [u8]) -> Vec<u8> fails { PackFault } {
     put32(mut img, 0x214, data_load)
     put32(mut img, 0x218, DATA_BASE)
     put32(mut img, 0x21C, data.len().to_u32())
-    put32(mut img, 0x220, DATA_BASE + data.len().to_u32())
+    put32(mut img, 0x220, bss_addr)
     put32(mut img, 0x224, bss)
 
     let at = 0x400u64
