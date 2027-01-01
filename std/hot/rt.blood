@@ -409,7 +409,7 @@ pub fn hot_handle_decode_ready(raw: u64) -> u64 {
 /// placeholder so freestanding builds do not import `getentropy`; [[hot_ensure_table]] replaces it
 /// with a deterministic SplitMix64 mix of the table and `RtRoot` addresses.
 priv fn hot_draw_native_key() -> Option<(u64, u64)> {
-    if std.os.target_os() == 3u8 {
+    if std.os.ptr32() {
         .Some((0u64, 0u64))
     } else {
         let .Some(k0) = std.rt.os_random_u64() else { return .None }
@@ -449,7 +449,7 @@ priv fn hot_ensure_table() -> u64 {
                             WIN_PAGE_READWRITE,
                         )
                     })
-                } else if std.os.target_os() == 3u8 {
+                } else if std.os.ptr32() {
                     0u64
                 } else {
                     provide { std.rt.RtSys } {
@@ -475,7 +475,7 @@ priv fn hot_ensure_table() -> u64 {
                     std.rt.wake_all_u32(state_at)
                     break 0u64
                 }
-                let (key_lo, key_hi): (u64, u64) = if std.os.target_os() == 3u8 {
+                let (key_lo, key_hi): (u64, u64) = if std.os.ptr32() {
                     let s0: u64 = mapped ^ std.u64.wrapping_mul(root_at(0), HOT_IMG_MIX)
                     let s1: u64 = std.u64.wrapping_add(s0, std.u64.wrapping_mul(2u64, std.rand.SPLITMIX_GAMMA))
                     (splitmix_mix(s1), splitmix_mix(std.u64.wrapping_add(s1, std.rand.SPLITMIX_GAMMA)))

@@ -62,7 +62,7 @@ pub fn LinkOs.for_target(t: Target) -> LinkOs {
         .MacOs => .MacOs
         .Linux => .Linux
         .Windows => .Windows
-        .Wasi | .Unknown => .Wasm
+        .Wasi | .Unknown | .None => .Wasm
         .Ios | .IosSimulator => .Ios
         .MacCatalyst => .MacCatalyst
         .Tvos | .TvosSimulator => .Tvos

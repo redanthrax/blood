@@ -757,7 +757,7 @@ priv fn det_hook_addr() -> u64 {
 @cold
 @overflow(wrap)
 pub fn det_hook_run(op: u64, run: u64, a0: u64, a1: u64, a2: u64) -> u64 {
-    if std.os.target_os() == 3u8 || run == 0u64 { return 0u64 }
+    if std.os.ptr32() || run == 0u64 { return 0u64 }
     let tls: u64 = rt_tls_addr<RtTls>()
     let slot_a = rt_load_u64(tls, TLS_DET_SCHED)
     if slot_a == 0u64 { return 0u64 }

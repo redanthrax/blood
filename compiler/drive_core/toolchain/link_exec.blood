@@ -64,7 +64,7 @@ priv fn link_open_scratch(plan: LinkPlan, pid: i32, nonce: u64, inputs: LinkInpu
     let scratch_payload: Option<str> = if pid > 0 { link_stage_prepare_payload(.Scratch, pid.to_u32()) } else { .None }
     let pinned_scratch = link_create_pinned_stage_dir(path_parent_dir(scratch_dir), path_basename(scratch_dir), scratch_dir, scratch_payload)?
     let scratch = LinkScratch.of(path_join_sep(scratch_dir.clone(), "link"), pid, nonce)
-    scratch.scratch_dir = .Some(scratch_dir)
+    scratch.scratch_dir = .Some(scratch_dir.clone())
     let pinned_pe: Option<PinnedStageDir> = if plan.target.is_coff() {
         let pdb_mode = WinPdbMode.for_profile(plan.target.profile(), inputs.ld_flags)
         let st = windows_pe_stage(plan.out_path, plan.kind, pid, nonce, pdb_mode)
@@ -82,6 +82,20 @@ priv fn link_open_scratch(plan: LinkPlan, pid: i32, nonce: u64, inputs: LinkInpu
         .Some(move pe_dir)
     } else {
         .None
+    }
+    if plan.target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone {
+        try {
+            write_rsp(path_join_sep(scratch_dir.clone(), "cortex-m3.ld"), compiler.cortex_m3_qemu_ld())?
+        } catch {
+            std.os.Errno { code } => {
+                match move pinned_pe {
+                    .Some(p) => link_pinned_stage_cleanup(move p)
+                    .None => ()
+                }
+                link_pinned_stage_cleanup(move pinned_scratch)
+                fail std.os.Errno { code }
+            }
+        }
     }
     (scratch, LinkScratchLease { scratch: move pinned_scratch, pe: move pinned_pe })
 }
@@ -1036,6 +1050,7 @@ priv fn link_objects_staged(
             // `clang -###` and `elf-lld.v2-<canon>.cache` write before driver fallback).
             let can_direct_cmd = !wasm && is_clang && musl.len() == 0
                 && !target.is_android() && !elf_has_linker_override && !elf_rt_or_vendor
+                && !(target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone)
             let direct: Option<(std.sys.Command, bool)> = if can_direct_cmd {
                 let paths = DirectLinkPaths {
                     rsp: exec_rsp.clone(),
@@ -1062,6 +1077,10 @@ priv fn link_objects_staged(
                     if musl.len() > 0 {
                         musl.append_move(move argv)
                         argv = musl
+                    }
+                    if target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone {
+                        argv.push("-T")
+                        argv.push(path_join_sep(scratch_dir.clone(), "cortex-m3.ld"))
                     }
                     if apple && is_clang && target.os() is compiler.TargetOsKind.MacOs && !cc_flags_have_apple_sysroot(eff_inputs.ld_flags) {
                         let sdk: Option<str> = match macos_link_sdk_for(cc_prog) {

@@ -543,7 +543,7 @@ priv fn wait_fire(claim_a: u64, firing_a: u64, poll_cell: u64) {
 /// still seen before the deadline is judged. Under VM fibers every poll is non-blocking and
 /// the nap advances virtual time. On WASM, which cannot block, it polls once without waiting.
 priv fn wait_polling(mut s: IoSlot, sources: [WaitSource], dl: Option<u64>, scan: WaitScan) -> WaitOutcome needs { std.sys.Poll } fails { std.sys.IoError } {
-    let wasm = std.os.target_os() == 3u8;
+    let wasm = std.os.ptr32();
     let fibers = chan_fibers_on();
     let mixed = scan.futexy && !wasm && !fibers
     let until = wait_min_opt(scan.due, dl)
@@ -800,7 +800,7 @@ priv fn wait_block(
         .Backoff { max_ns, .. } => .Some(max_ns),
     }
     let fibers = chan_fibers_on()
-    let wasm = std.os.target_os() == 3
+    let wasm = std.os.ptr32()
     let until = wait_min_opt(scan.due, dl)
     // A mixed backoff (`max_ns` set) always claims `WAIT_TAG_RECHECK` so the caller's next scan
     // arbitrates all ready sources (including descriptors) in list order.

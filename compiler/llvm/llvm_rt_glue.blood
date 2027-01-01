@@ -682,7 +682,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
     match w {
         .U8 | .U16 | .U32 => true
         .U64 => match arch {
-            .Aarch64 | .X86_64 | .Wasm32 => true
+            .Aarch64 | .X86_64 | .Wasm32 | .ThumbV7M => true
         }
     }
 }

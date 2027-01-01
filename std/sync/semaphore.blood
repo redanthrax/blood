@@ -297,7 +297,7 @@ pub fn Semaphore.acquire_timeout(s: Semaphore, n: u64, timeout: std.time.Duratio
         return sem_wait_timed_vm(s, n, timeout_ns)
     }
     // On WASM, `park_u32_timeout` returns immediately and `monotonic_ns` stays 0.
-    if std.os.target_os() == 3u8 { return false }
+    if std.os.ptr32() { return false }
     sem_wait_timed_native(s, n, timeout_ns, std.rt.monotonic_ns())
 }
 

@@ -141,7 +141,7 @@ pub fn std.rt.read_map_raw_at(fd: i32, offset: u64, bytes: u64) -> (u64, u64) fa
         if offset != 0u64 { fail std.os.Errno { code: std.os.ENOSYS } };
         let addr: u64 = wfd_map_ro(fd, bytes)?;
         (addr, bytes)
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
@@ -176,7 +176,7 @@ pub fn std.rt.read_map_shared_raw(fd: i32, bytes: u64) -> u64 fails { std.os.Err
         0u64
     } else if std.os.target_os() == 2u8 {
         wfd_map_ro(fd, bytes)?
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
@@ -202,7 +202,7 @@ pub fn std.rt.rw_map_shared_raw(fd: i32, bytes: u64) -> u64 fails { std.os.Errno
         fail std.os.Errno { code: std.os.EBADF }
     } else if bytes == 0u64 {
         0u64
-    } else if std.os.target_os() == 2u8 || std.os.target_os() == 3u8 {
+    } else if std.os.target_os() == 2u8 || std.os.ptr32() {
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
@@ -313,7 +313,7 @@ pub fn std.rt.read_map_le_raw(addr: u64, bytes: u64, off: u64, width: u64) -> u6
 priv fn munmap_pages(addr: u64, bytes: u64) fails { std.os.Errno } {
     if std.os.target_os() == 2u8 {
         wfd_unmap_ro(addr)?
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
@@ -335,7 +335,7 @@ priv const MADVISE_MAX_ATTEMPTS: u64 = 8u64;
 pub fn std.rt.read_map_advise_raw(addr: u64, bytes: u64, advice: i32) fails { std.os.Errno } {
     if std.os.target_os() == 2u8 {
         return
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         return
     };
     if bytes > 0u64 {
@@ -402,7 +402,7 @@ priv fn rv_ensure_table() -> u64 {
                             WIN_PAGE_READWRITE,
                         )
                     })
-                } else if std.os.target_os() == 3u8 {
+                } else if std.os.ptr32() {
                     0u64
                 } else {
                     provide { std.rt.RtSys } {
@@ -961,7 +961,7 @@ pub fn std.rt.trim_heap() -> bool {
             let heap: u64 = std.rt.WinRtSys.get_process_heap();
             heap != 0u64 && std.rt.WinRtSys.heap_compact(heap, 0u32) != 0u64
         }
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         false
     } else if std.os.linux() {
         let fp: u64 = malloc_trim_fp();

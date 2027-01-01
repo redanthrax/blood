@@ -43,6 +43,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
             .X86_64 => .Some("-march=$ov"),
             .Aarch64 => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
+            .ThumbV7M => .Some("-mcpu=$ov"),
         }
     }
     // Keep unsupported wasm spellings (e.g. wasm64) aligned with `cc_cross_arch_cpu_override_ok`.
@@ -161,6 +162,19 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     if p.is_windows() { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
+    if p.target is compiler.LlvmTarget.ThumbV7MNone {
+        out.push("--target=thumbv7m-none-eabi")
+        out.push("-mcpu=cortex-m3")
+        out.push("-mfloat-abi=soft")
+        out.push("-ffreestanding")
+        out.push("-fno-exceptions")
+        out.push("-fno-unwind-tables")
+        out.push("-femulated-tls")
+        out.push("-ffunction-sections")
+        out.push("-fdata-sections")
+        out.push("-fno-pic")
+        out.push("-fno-builtin")
+    }
     out
 }
 
@@ -193,6 +207,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
                 .Wasm32 => return,
+                .ThumbV7M => out.push(if is_none { "-mcpu=cortex-m3" } else { "-mcpu=$cpu" }),
             }
             for feat: str in spec.features {
                 out.push("-Xclang")

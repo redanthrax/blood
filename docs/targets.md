@@ -28,6 +28,7 @@ Targets come from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `staticlib`, `dylib`, `ir` | Cross-compile (NDK API 28+) |
+| `cortex-m3` | `thumbv7m-none-eabi` | `exe` (ELF + `.bin`) | Freestanding Cortex-M3; QEMU `mps2-an385` proof. See [`cortex-m3.md`](cortex-m3.md) |
 
 ## Other accepted spellings
 

@@ -114,7 +114,7 @@ priv const POOL_HOOK_NATIVE_JOIN: u64 = 5u64;
 /// Zero on WASM, where [[pool_page]] never maps a page.
 @overflow(trap)
 priv fn pool_hook_addr() -> u64 {
-    if std.os.target_os() == 3u8 { 0u64 } else {
+    if std.os.ptr32() { 0u64 } else {
         if false { let _ = pool_hook_entry(0u64, 0u64, 0u64, 0u64, 0u64); () }
         std.ffi.CFn.raw(provide { PoolHookSys } { PoolHookSys.hook() })
     }
@@ -1066,7 +1066,7 @@ priv fn pool_tid() -> u64 = @intrinsic("current_tid");
 /// arrive OS-zeroed; WASM and BIR VM (`std.perf.steps() != 0`) fall back to [[block_fresh]], so
 /// callers record the pointer in their rollback cell before calling [[pool_ring_zero_if_fallback]].
 priv fn pool_ring_alloc(bytes: u64) -> u64 {
-    if std.os.target_os() == 3u8 {
+    if std.os.ptr32() {
         block_fresh(bytes, 64u64)
     } else if std.perf.steps() != 0u64 {
         block_fresh(bytes, 64u64)
@@ -1084,7 +1084,7 @@ priv fn pool_ring_alloc(bytes: u64) -> u64 {
 
 /// Zeroes `addr` only on the heap-fallback path (after the caller recorded it for rollback).
 priv fn pool_ring_zero_if_fallback(addr: u64, bytes: u64) {
-    if addr != 0u64 && (std.os.target_os() == 3u8 || std.perf.steps() != 0u64) {
+    if addr != 0u64 && (std.os.ptr32() || std.perf.steps() != 0u64) {
         for wi: u64 in 0u64..(bytes >> 3u64) { pool_st(addr + (wi << 3u64), 0u64) }
     }
 }
@@ -1092,7 +1092,7 @@ priv fn pool_ring_zero_if_fallback(addr: u64, bytes: u64) {
 /// Releases a ring returned by [[pool_ring_alloc]] (rollback, duplicate-race, and retired injector-growth paths).
 priv fn pool_ring_free(addr: u64, bytes: u64) {
     if addr == 0u64 { return }
-    if std.os.target_os() == 3u8 {
+    if std.os.ptr32() {
         rt_host_free(addr)
     } else if std.perf.steps() != 0u64 {
         rt_host_free(addr)
@@ -1110,7 +1110,7 @@ priv fn pool_page() -> u64 {
         win_opt_ptr_raw(provide { std.rt.WinRtSys } {
             std.rt.WinRtSys.virtual_alloc(std.Option.None, POOL_PAGE_BYTES, WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE)
         })
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         0u64
     } else {
         provide { std.rt.RtSys } {
@@ -1205,7 +1205,7 @@ pub fn pool_chunk_map_commit(page: u64, ci: u64) -> bool {
                 .Some(value) => value.addr,
                 .None => 0u64,
             }
-        } else if std.os.target_os() == 3u8 {
+        } else if std.os.ptr32() {
             0u64
         } else {
             provide { std.rt.RtSys } {
@@ -1731,7 +1731,7 @@ pub fn cpu_count() -> u64 {
         let fresh = if active == 0 { 1 } else { active }
         if active != 0 { pool_st(root_at(ROOT_POOL_CPUS), fresh) }
         return fresh
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         return 1u64
     }
     let granted: u64 = affinity_cpus();
@@ -3492,7 +3492,7 @@ priv fn pool_hog_clear_slot(st_a: u64) {
 @inline
 @overflow(wrap)
 priv fn pool_preempt_bind(page: u64, slot: u64, clear_flag: bool) {
-    if std.os.target_os() == 3u8 { return () }
+    if std.os.ptr32() { return () }
     if std.perf.steps() != 0 { return () }
     if pool_page_is_live(page) {
         let st_a: u64 = pool_slot_stats_addr(page, slot);
@@ -3510,7 +3510,7 @@ priv fn pool_preempt_bind(page: u64, slot: u64, clear_flag: bool) {
 @inline
 @overflow(wrap)
 priv fn pool_preempt_unbind() {
-    if std.os.target_os() == 3 { return () }
+    if std.os.ptr32() { return () }
     if std.perf.steps() == 0 {
         let pp = tls_get(TLS_PREEMPT_PTR)
         if pp != 0 { pool_preempt_clear_slot(pp) }
@@ -3592,7 +3592,7 @@ priv fn pool_preempt_scan(page: u64, now_ns: u64, queued: bool) -> u64 {
 @cold
 @overflow(wrap)
 pub fn pool_preempt_poll() {
-    if std.os.target_os() == 3u8 { return () }
+    if std.os.ptr32() { return () }
     if std.perf.steps() != 0 { return () }
     let fl: u64 = tls_get(TLS_FLAGS);
     if (fl & (TLS_FLAG_PREEMPT_ACTIVE | TLS_FLAG_UNWIND_LOCKS_MASK)) != 0u64 { return () }
@@ -5689,7 +5689,7 @@ priv fn spawn_worker_raw_publish(arg: u64, pub_page: u64, pub_slot: u64, created
         // `CreateThread` fails, or owned and freed by [[pool_win_take_start]] once `h` is stored.
         // Avoids any parent stack reference or ack spin loop if a trap unwinds after thread creation.
         pool_win_create_and_commit(entry, arg, created_a, pub_page, pub_slot)
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.ptr32() {
         false
     } else {
         if false { let _ = pool_thread_entry(0); () }
@@ -7655,7 +7655,7 @@ priv struct ForkHooks {
 @cold
 @overflow(wrap)
 priv fn pool_fork_abort_trap(page: u64, live: u64, trap: u8) {
-    let p: u64 = if page != 0u64 || std.os.target_os() == 3u8 {
+    let p: u64 = if page != 0u64 || std.os.ptr32() {
         page
     } else {
         std.rt.atomic_load_at<u64>(root_at(ROOT_POOL_PAGE), std.sync.Ordering.SeqCst)
@@ -8843,7 +8843,7 @@ pub fn scope_meta_finish(live: u64) {
 @overflow(trap)
 pub fn pool_done(live: u64) {
     let prev: u64 = live_done(live);
-    let page: u64 = if std.os.target_os() == 3u8 { 0u64 } else { std.rt.atomic_load_at<u64>(root_at(ROOT_POOL_PAGE), std.sync.Ordering.SeqCst) };
+    let page: u64 = if std.os.ptr32() { 0u64 } else { std.rt.atomic_load_at<u64>(root_at(ROOT_POOL_PAGE), std.sync.Ordering.SeqCst) };
     if page != 0u64 { pool_done_wake(page, prev) }
 }
 
@@ -10165,7 +10165,7 @@ priv fn block_token_out_addr(o: BlockTokenOut) -> u64 = @intrinsic("atomic_addr"
 /// callers skip it.
 @overflow(trap)
 pub fn enter_blocking(kind: BlockKind) -> BlockToken {
-    if std.os.target_os() == 3u8 || std.perf.steps() != 0u64 { return block_token_none() }
+    if std.os.ptr32() || std.perf.steps() != 0u64 { return block_token_none() }
     let out = BlockTokenOut {}
     let out_a = block_token_out_addr(out)
     let tok = enter_blocking_into(kind, out_a)
@@ -10290,7 +10290,7 @@ pub fn pool_hook_entry(op: u64, page: u64, a: u64, b: u64, c: u64) -> u64 {
 pub fn exit_blocking(tok: BlockToken) {
     let raw_slot: u64 = tok.slot & (BLK_TOKEN_PASSIVE_BIT ^ 0xFFFF_FFFF_FFFF_FFFFu64);
     if raw_slot == 0u64 || raw_slot > POOL_MAX_SLOTS || (tok.gen & 1u64) == 0u64 { return () }
-    if std.os.target_os() == 3u8 || std.perf.steps() != 0u64 { return () }
+    if std.os.ptr32() || std.perf.steps() != 0u64 { return () }
     let page: u64 = rt_atomic_load_u64(root_at(ROOT_POOL_PAGE), 0u64);
     if page == 0u64 { return () }
     let fp: u64 = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, std.sync.Ordering.Acquire);

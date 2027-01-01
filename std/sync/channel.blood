@@ -816,7 +816,7 @@ priv fn chan_spin_until_changed(seq_a: u64, seq: u32) -> bool {
 /// pool page reports effective target `> 1` (mirroring `pool_target_on`).
 @inline
 priv fn chan_can_spin() -> bool {
-    if std.perf.steps() != 0 || std.os.target_os() == 3 { return false }
+    if std.perf.steps() != 0 || std.os.ptr32() { return false }
     let cpus = std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_POOL_CPUS), Ordering.Relaxed);
     if cpus == 1 { return false }
     let page = std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_POOL_PAGE), Ordering.Relaxed);
@@ -2265,7 +2265,7 @@ priv fn chan_recv_timeout<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64, tim
         }
     }
     // On WASM, `park_u32_timeout` returns immediately and `monotonic_ns` stays 0.
-    if std.os.target_os() == 3u8 {
+    if std.os.ptr32() {
         return std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Timeout }
     }
     let init_budget = match ring_wait_start(after_first) {

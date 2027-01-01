@@ -939,7 +939,7 @@ test "drive test_runner: link_publish retries transient lock contention and succ
         std.sim.ClockCtrl.reset()
         LockSleepCtrl.reset(1u64, std.os.into_raw(move held))
         let pub_code: i32 = try {
-            provide { LinkReleaseClock } {
+            provide { LinkReleaseClock, std.sys.SystemProcess } {
                 link_publish_wait(
                     LinkPlan { objects: [], out_path: out.clone(), target: host },
                     scratch,

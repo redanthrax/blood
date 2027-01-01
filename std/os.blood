@@ -41,6 +41,10 @@ priv fn os_from_tag(tag: u8) -> std.os.Os {
     }
 }
 
+/// Whether this build uses 32-bit pointers (Wasm or bare-metal Cortex-M3).
+@inline
+pub fn std.os.ptr32() -> bool { std.os.target_os() >= 3u8 }
+
 /// Whether this build targets macOS (`std.os.target() is .MacOs`). Callers guarding
 /// `@target(os: "macos")` foreign ops should branch directly on `std.os.target() is .MacOs`
 /// (or `== .MacOs`, `!= .MacOs`, or `match std.os.target()`) so `prune_target_blocks` cuts the

@@ -714,6 +714,7 @@ pub fn ld_flags_linker_non_lld(ld_flags: Vec<str>) -> Option<bool> {
 /// Darwin, COFF or WebAssembly link has no `.deplibs` section to read.
 pub fn link_needs_elf_deplibs(target: Target, lld: LinkLld, cc_path: str, ld_flags: Vec<str>) -> bool {
     if !(target.obj_format() is compiler.ObjFormat.Elf) { return false }
+    if target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone { return false }
     if !link_cc_is_clang(cc_path) { return true }
     match ld_flags_linker_non_lld(ld_flags) {
         .Some(non_lld) => non_lld
@@ -822,6 +823,9 @@ priv fn link_order_deplibs(inputs: LinkInputs, deplibs: Vec<str>) -> LinkInputs 
 /// Scan the link's deduplicated ELF64 objects once for `SHT_LLVM_DEPENDENT_LIBRARIES` and `.blood.deplibs`, refuse
 /// any entry not declared in `inputs.libs`, and materialize referenced `optional=<lib>` entries.
 priv fn link_inputs_scan_elf_deplibs(plan: LinkPlan, inputs: LinkInputs, mut disk: Disk) -> (LinkInputs, Vec<str>) fails { LinkFault } {
+    if plan.target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone {
+        return (inputs.clone(), [])
+    }
     let deplibs: Vec<str> = []
     let seen = Set.new<str>()
     let scratch = std.bytes.Bytes.with_capacity(0u64)

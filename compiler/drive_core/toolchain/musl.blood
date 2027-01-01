@@ -271,6 +271,7 @@ priv fn target_elf_machine(t: Target) -> Option<u16> {
         .X86_64 => .Some(binfmt.EM_X86_64)
         .Aarch64 => .Some(binfmt.EM_AARCH64)
         .Wasm32 => .None
+        .ThumbV7M => .Some(40) // EM_ARM
     }
 }
 

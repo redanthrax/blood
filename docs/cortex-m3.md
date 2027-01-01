@@ -52,10 +52,10 @@ linker script places the vector table and code at `0x03050000`, copies `.data`
 into `0x03004000`, and keeps the stack at the top of data RAM. High RAM and
 Core 1 RAM stay reserved: the first firmware load must not consume them.
 
-QEMU proof uses `mps2-an385` or `lm3s6965evb` (both Cortex-M3). Those boards
-have a different map (code at `0x00000000`, SRAM at `0x20000000`). The compiler
-selects a QEMU linker script for the proof; the RKnanoD script remains the
-device default.
+QEMU proof uses `mps2-an385` (Cortex-M3). That board maps code at `0x00000000`
+and SRAM at `0x20000000`. This port's `blood build --target cortex-m3` links the
+MPS2 map so the QEMU proof can boot. `compiler/rt/cortex-m3/rknanod.ld` is the
+RKnanoD device map for the later spike.
 
 ## Runtime (`core`)
 

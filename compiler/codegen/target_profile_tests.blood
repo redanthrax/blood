@@ -49,6 +49,7 @@ test "TargetSpec covers all 20 distinct targets with zero-alloc projections and 
             .Aarch64 if p.os is .Windows => .Some("-march=armv8-a+lse+crypto"),
             .Aarch64 if apple_os_runs_on_mac(p.os) => .Some("-mcpu=apple-m1"),
             .Aarch64 => .None,
+            .ThumbV7M => .Some("-mcpu=cortex-m3"),
         }
         assert cpu_flag == want_cpu
         assert p.target == s.llvm_target()
