@@ -105,9 +105,10 @@ hello still boots in `qemu-system-arm`. The Cortex-M3 link does not use
 `arm-none-eabi` libgcc. Soft-float and 64-bit divide are integer helpers in
 the freestanding runtime (`__addsf3`, `__aeabi_uldivmod`, and the matching
 compiler-rt names). `clock_gettime` reads SysTick and counts 24-bit wraps.
-The assumed tick rate is 25 MHz, so one tick is 40 ns. That is the QEMU
-MPS2 AN385 processor clock. The Echo Mini boots near 24 MHz, so device
-nanoseconds stay uncalibrated until the board rate is selected.
+The assumed tick rate is 24 MHz, the Echo Mini boot clock in the hardware
+notes, so nanoseconds are `ticks * 125 / 3`. QEMU MPS2 AN385 SysTick runs
+at 25 MHz, so a QEMU reading is about 4% short. The hello banner does not
+use the clock.
 
 `std.sys.Clock` can read that monotonic clock. The other freestanding
 `std.sys` services stay unbacked on this board:

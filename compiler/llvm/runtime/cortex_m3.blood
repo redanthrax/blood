@@ -59,9 +59,10 @@ pub fn emit_cortex_m3_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     with_start
 }
 
-/// Board clock: SysTick at an assumed 25 MHz, the MPS2 AN385 processor clock.
-/// SysTick is a 24-bit down-counter, so `SysTick_Handler` counts wraps and this
-/// reading stays monotonic across them. Nanoseconds are `ticks * 40`.
+/// Board clock: SysTick at the Echo Mini boot rate of 24 MHz, from the hardware
+/// notes. SysTick is a 24-bit down-counter, so `SysTick_Handler` counts wraps
+/// and this reading stays monotonic across them. Nanoseconds are `ticks * 125 / 3`.
+/// QEMU MPS2 AN385 SysTick runs at 25 MHz, so a QEMU reading is about 4% short.
 priv fn cortex_m3_clock_ir() -> str {
     let s = "@__cm3_tick_wraps = global i32 0, align 4\n"
     s.push("@__cm3_tick_on = global i32 0, align 4\n")
@@ -92,7 +93,8 @@ priv fn cortex_m3_clock_ir() -> str {
     s.push("  %base = mul i64 %w64, 16777216\n")
     s.push("  %frac64 = zext i32 %frac to i64\n")
     s.push("  %ticks = add i64 %base, %frac64\n")
-    s.push("  %ns = mul i64 %ticks, 40\n")
+    s.push("  %scaled = mul i64 %ticks, 125\n")
+    s.push("  %ns = udiv i64 %scaled, 3\n")
     s.push("  %sec = udiv i64 %ns, 1000000000\n")
     s.push("  %nsec = urem i64 %ns, 1000000000\n")
     s.push("  store i64 %sec, ptr %ts, align 8\n")

@@ -1,0 +1,7 @@
+Package {
+    name: "echo_mini_player"
+    entry: "echo_mini_player.main"
+    ffi: Ffi {
+        symbols: ["blood_cm3_mmio_read32", "blood_cm3_mmio_write32"]
+    }
+}

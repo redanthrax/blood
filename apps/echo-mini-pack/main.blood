@@ -150,7 +150,7 @@ pub fn pack_elf(elf: [u8]) -> Vec<u8> fails { PackFault } {
     let code_load = CODE_BASE + CODE_IN_PART
     let data_load = code_load + (lma - CODE_BASE)
 
-    let part_len = CODE_IN_PART + code.len().to_u32()
+    let part_len = (data_load - CODE_BASE) + data.len().to_u32()
     let fw_end = (0x200 + part_len + 0x3FFF) & ~0x3FFF
     let size = (fw_end + 0x104000) & ~0xFFFFF
     let img = Vec.filled(size.to_u64() + 4, 0u8)
@@ -191,6 +191,12 @@ pub fn pack_elf(elf: [u8]) -> Vec<u8> fails { PackFault } {
 
     let at = 0x400u64
     for b in code { img[at] = b; at += 1 }
+    let data_at = 0x200u64 + (data_load - CODE_BASE).to_u64()
+    let di = 0u64
+    while di < data.len() {
+        img[data_at + di] = data.view_of()[di]
+        di += 1
+    }
 
     let h = 0u64
     while h < 0x200 {

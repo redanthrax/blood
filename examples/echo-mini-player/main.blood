@@ -1,0 +1,828 @@
+/// Echo Mini player: FAT32 library, Pulse index, 320x170 Blood UI, WAV playback.
+///
+/// Library facts studied from newfw LIBRARY.md and EchoPod library-format.md.
+/// No GPL code is copied. Pulse today keeps a desktop SQLite library and does
+/// not yet write a player index, so this firmware reads `PULSE.IDX` in the
+/// format documented in README.md and otherwise scans the volume.
+namespace echo_mini_player
+
+priv extern service Mmio {
+    fn read(addr: u32) -> u32 = "blood_cm3_mmio_read32"
+    fn write(addr: u32, value: u32) = "blood_cm3_mmio_write32"
+}
+
+priv const LCD_W: u32 = 320
+priv const LCD_H: u32 = 170
+priv const ROW_OFF: u32 = 35
+priv const GROUND: u32 = 0x0841
+priv const BLOOD: u32 = 0xD8E7
+priv const INK: u32 = 0xF79E
+priv const MUTED: u32 = 0x5AEB
+priv const TAPE: u32 = 0x0841
+priv const ROWBUF: u32 = 0x03020000
+priv const SECTOR: u32 = 0x03021000
+priv const TRACKS: u32 = 0x03022000
+priv const STRINGS: u32 = 0x03023000
+priv const QUEUE: u32 = 0x03024000
+priv const PCM: u32 = 0x03025000
+priv const MAX_TRACKS: u32 = 32
+priv const TRACK_BYTES: u32 = 32
+priv const STRING_CAP: u32 = 4096
+
+priv const VOP_CON: u32 = 0x60070000
+priv const VOP_TIMING: u32 = 0x60070008
+priv const VOP_LCD_SIZE: u32 = 0x6007000C
+priv const VOP_FIFO_WM: u32 = 0x60070010
+priv const VOP_INT_CLEAR: u32 = 0x6007001C
+priv const VOP_CMD: u32 = 0x60070028
+priv const VOP_DATA: u32 = 0x6007002C
+priv const DMAC_SAR: u32 = 0x60000000
+priv const DMAC_DAR: u32 = 0x60000008
+priv const DMAC_LLP: u32 = 0x60000010
+priv const DMAC_CTL: u32 = 0x60000018
+priv const DMAC_CTLH: u32 = 0x6000001C
+priv const DMAC_CFG: u32 = 0x60000040
+priv const DMAC_CFGH: u32 = 0x60000044
+priv const DMAC_CFGREG: u32 = 0x60000398
+priv const DMAC_CHEN: u32 = 0x600003A0
+priv const DMAC_CLR: u32 = 0x60000338
+priv const CRU_GATE7: u32 = 0x4018009C
+priv const GPIO0: u32 = 0x40160000
+priv const GPIO2: u32 = 0x50030000
+priv const GPIO_DR: u32 = 0x00
+priv const GPIO_DDR: u32 = 0x04
+priv const GPIO_EXT: u32 = 0x50
+priv const GRF_GPIO0_C: u32 = 0x50010008
+priv const GRF_GPIO2_B: u32 = 0x50010044
+priv const GRF_GPIO2_C: u32 = 0x50010048
+priv const WDT_CRR: u32 = 0x4012000C
+priv const SYST_CSR: u32 = 0xE000E010
+priv const SYST_RVR: u32 = 0xE000E014
+priv const SYST_CVR: u32 = 0xE000E018
+priv const SARADC_DATA: u32 = 0x400D0000
+priv const SARADC_STAS: u32 = 0x400D0004
+priv const SARADC_CTRL: u32 = 0x400D0008
+priv const MSHC: u32 = 0x60030000
+priv const I2C0: u32 = 0x40040000
+priv const I2S1: u32 = 0x40030000
+priv const I2S_TXDR: u32 = 0x40030024
+priv const DMA_CH5: u32 = 0x600001B8
+
+priv fn wr(addr: u32, value: u32) needs { Mmio } { Mmio.write(addr, value) }
+priv fn rd(addr: u32) -> u32 needs { Mmio } { Mmio.read(addr) }
+priv fn rb(addr: u32) -> u32 needs { Mmio } {
+    let word = rd(addr & ~3)
+    (word >> ((addr & 3) * 8)) & 0xFF
+}
+priv fn wb(addr: u32, value: u32) needs { Mmio } {
+    let word_addr = addr & ~3
+    let shift = (addr & 3) * 8
+    let cur = rd(word_addr)
+    wr(word_addr, (cur & ~(0xFF << shift)) | ((value & 0xFF) << shift))
+}
+priv fn r16(addr: u32) -> u32 needs { Mmio } { rb(addr) | (rb(addr + 1) << 8) }
+priv fn r32(addr: u32) -> u32 needs { Mmio } { r16(addr) | (r16(addr + 2) << 16) }
+priv fn w32(addr: u32, value: u32) needs { Mmio } { wr(addr, value) }
+
+priv fn timer_init() needs { Mmio } {
+    wr(SYST_RVR, 0xFFFFFF)
+    wr(SYST_CVR, 0)
+    wr(SYST_CSR, 5)
+}
+priv fn cycles() -> u32 needs { Mmio } { 0xFFFFFF - (rd(SYST_CVR) & 0xFFFFFF) }
+priv fn delay_us(us: u32) needs { Mmio } {
+    let start = cycles()
+    let need = us * 24
+    loop {
+        let now = cycles()
+        let elapsed = if now >= start { now - start } else { (0xFFFFFF - start) + now }
+        if elapsed >= need { break }
+        wr(WDT_CRR, 0x76)
+    }
+}
+priv fn delay_ms(ms: u32) needs { Mmio } {
+    let i = 0u32
+    while i < ms {
+        delay_us(1000)
+        i += 1
+    }
+}
+
+priv fn gpio_bit(base: u32, pin: u32, high: bool) needs { Mmio } {
+    let dr = rd(base + GPIO_DR)
+    if high { wr(base + GPIO_DR, dr | (1 << pin)) } else { wr(base + GPIO_DR, dr & ~(1 << pin)) }
+}
+priv fn gpio_out(base: u32, pin: u32) needs { Mmio } {
+    wr(base + GPIO_DDR, rd(base + GPIO_DDR) | (1 << pin))
+}
+priv fn gpio2_mux(pin: u32, func: u32) needs { Mmio } {
+    let reg = if pin < 8 { GRF_GPIO2_B } else { GRF_GPIO2_C }
+    let sh = (pin & 7) * 2
+    wr(reg, (3 << (16 + sh)) | (func << sh))
+}
+priv fn gpio2_out(pin: u32, high: bool) needs { Mmio } {
+    gpio2_mux(pin, 0)
+    gpio_out(GPIO2, pin)
+    gpio_bit(GPIO2, pin, high)
+}
+priv fn cmd(c: u32) needs { Mmio } { wr(VOP_CMD, c) }
+priv fn dat(d: u32) needs { Mmio } { wr(VOP_DATA, d & 0xFF) }
+priv fn window(x0: u32, y0: u32, x1: u32, y1: u32) needs { Mmio } {
+    let ya = y0 + ROW_OFF
+    let yb = y1 + ROW_OFF
+    cmd(0x2A)
+    dat(x0 >> 8)
+    dat(x0)
+    dat(x1 >> 8)
+    dat(x1)
+    cmd(0x2B)
+    dat(ya >> 8)
+    dat(ya)
+    dat(yb >> 8)
+    dat(yb)
+    cmd(0x2C)
+}
+priv fn dma_row(y: u32) needs { Mmio } {
+    window(0, y, LCD_W - 1, y)
+    wr(VOP_INT_CLEAR, 7)
+    wr(VOP_FIFO_WM, 0x808)
+    wr(VOP_LCD_SIZE, LCD_W - 1)
+    wr(VOP_CON, 0x16)
+    wr(CRU_GATE7, 0xFFFF0000)
+    wr(DMAC_CHEN, 0x100)
+    wr(DMAC_CLR, 1)
+    wr(DMAC_SAR, ROWBUF)
+    wr(DMAC_DAR, VOP_DATA)
+    wr(DMAC_CFG, 0x800)
+    wr(DMAC_CFGH, 0x7007)
+    wr(DMAC_CTL, 0x00100124 | (3 << 11) | (3 << 14) | (1 << 25))
+    wr(DMAC_CTLH, LCD_W / 2)
+    wr(DMAC_LLP, 0)
+    wr(DMAC_CFGREG, 1)
+    wr(DMAC_CHEN, 0x101)
+    let spins = 0u32
+    while (rd(DMAC_CHEN) & 1) != 0 && spins < 100000 { spins += 1 }
+    wr(VOP_CON, 0x800)
+}
+priv fn row_pixel(x: u32, color: u32) needs { Mmio } {
+    let addr = ROWBUF + x * 2
+    let word_addr = addr & ~3
+    let cur = rd(word_addr)
+    if (x & 1) == 0 { wr(word_addr, (cur & 0xFFFF0000) | (color & 0xFFFF)) }
+    else { wr(word_addr, (cur & 0xFFFF) | ((color & 0xFFFF) << 16)) }
+}
+priv fn row_fill(color: u32) needs { Mmio } {
+    let x = 0u32
+    while x < LCD_W {
+        row_pixel(x, color)
+        x += 1
+    }
+}
+
+priv fn glyph_row(ch: u32, row: u32) -> u32 {
+    if row > 6 { return 0 }
+    if ch == 'a' { return row_of(row, [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F]) }
+    if ch == 'b' { return row_of(row, [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E]) }
+    if ch == 'c' { return row_of(row, [0x00, 0x00, 0x0F, 0x10, 0x10, 0x10, 0x0F]) }
+    if ch == 'd' { return row_of(row, [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F]) }
+    if ch == 'e' { return row_of(row, [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E]) }
+    if ch == 'f' { return row_of(row, [0x06, 0x08, 0x1C, 0x08, 0x08, 0x08, 0x08]) }
+    if ch == 'g' { return row_of(row, [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E]) }
+    if ch == 'h' { return row_of(row, [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11]) }
+    if ch == 'i' { return row_of(row, [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E]) }
+    if ch == 'k' { return row_of(row, [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12]) }
+    if ch == 'l' { return row_of(row, [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E]) }
+    if ch == 'm' { return row_of(row, [0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15]) }
+    if ch == 'n' { return row_of(row, [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11]) }
+    if ch == 'o' { return row_of(row, [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E]) }
+    if ch == 'p' { return row_of(row, [0x00, 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10]) }
+    if ch == 'q' { return row_of(row, [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x01]) }
+    if ch == 'r' { return row_of(row, [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10]) }
+    if ch == 's' { return row_of(row, [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E]) }
+    if ch == 't' { return row_of(row, [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06]) }
+    if ch == 'u' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D]) }
+    if ch == 'v' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04]) }
+    if ch == 'w' { return row_of(row, [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A]) }
+    if ch == 'y' { return row_of(row, [0x00, 0x11, 0x11, 0x0F, 0x01, 0x11, 0x0E]) }
+    if ch == '0' { return row_of(row, [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E]) }
+    if ch == '1' { return row_of(row, [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E]) }
+    if ch == '2' { return row_of(row, [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F]) }
+    if ch == '3' { return row_of(row, [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E]) }
+    if ch == '4' { return row_of(row, [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02]) }
+    if ch == '5' { return row_of(row, [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E]) }
+    if ch == '6' { return row_of(row, [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E]) }
+    if ch == '7' { return row_of(row, [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08]) }
+    if ch == '8' { return row_of(row, [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E]) }
+    if ch == '9' { return row_of(row, [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E]) }
+    if ch == '-' { return row_of(row, [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00]) }
+    0
+}
+priv fn row_of(row: u32, rows: [u32; 7]) -> u32 { rows[row] }
+priv fn draw_char(x: u32, y: u32, ch: u32, fg: u32, bg: u32) needs { Mmio } {
+    let gy = 0u32
+    while gy < 7 {
+        let bits = glyph_row(ch, gy)
+        let col = 0u32
+        while col < 5 {
+            let on = (bits & (1 << (4 - col))) != 0
+            row_pixel(x + col, if on { fg } else { bg })
+            col += 1
+        }
+        dma_row(y + gy)
+        gy += 1
+    }
+}
+priv fn draw_text(x: u32, y: u32, text: u32, fg: u32, bg: u32) needs { Mmio } {
+    let i = 0u32
+    let cx = x
+    while rb(text + i) != 0 && cx + 6 < LCD_W {
+        draw_char(cx, y, rb(text + i), fg, bg)
+        cx += 6
+        i += 1
+    }
+}
+priv fn stamp(text: u32) needs { Mmio } {
+    let y = 4u32
+    while y < 16 {
+        let x = 8u32
+        while x < 70 {
+            row_pixel(x, BLOOD)
+            x += 1
+        }
+        dma_row(y)
+        y += 1
+    }
+    draw_text(12, 6, text, TAPE, BLOOD)
+}
+
+priv fn key_now() -> u32 needs { Mmio } {
+    wr(SARADC_CTRL, (rd(SARADC_CTRL) & ~7) | 0x10 | 1)
+    let n = 0u32
+    while (rd(SARADC_STAS) & 1) == 0 && n < 1000 { n += 1 }
+    let v = rd(SARADC_DATA) & 0x3FF
+    if v < 64 { return 1 }
+    if v < 198 { return 2 }
+    if v < 327 { return 3 }
+    if v < 520 { return 4 }
+    if v < 760 { return 5 }
+    0
+}
+priv fn key_press() -> u32 needs { Mmio } {
+    let k = key_now()
+    if k == 0 { return 0 }
+    let wait = 0u32
+    while key_now() != 0 && wait < 40 {
+        delay_ms(10)
+        wait += 1
+    }
+    k
+}
+
+priv fn mshc_read(sector: u32) -> bool needs { Mmio } {
+    wr(MSHC + 0x1C, 512)
+    wr(MSHC + 0x20, 512)
+    wr(MSHC + 0x44, 0xFFFFFFFF)
+    wr(MSHC + 0x28, sector)
+    wr(MSHC + 0x2C, 0x80000000 | 0x20000000 | 0x2000 | 0x40 | 0x100 | 0x200 | 17)
+    let n = 0u32
+    while (rd(MSHC + 0x2C) & 0x80000000) != 0 && n < 100000 { n += 1 }
+    n = 0
+    while (rd(MSHC + 0x44) & 4) == 0 && n < 100000 { n += 1 }
+    if (rd(MSHC + 0x44) & 4) == 0 { return false }
+    let i = 0u32
+    while i < 128 {
+        wr(SECTOR + i * 4, rd(MSHC + 0x200))
+        i += 1
+    }
+    true
+}
+
+priv fn fat_ok() -> bool needs { Mmio } {
+    rb(SECTOR + 510) == 0x55 && rb(SECTOR + 511) == 0xAA && rb(SECTOR + 82) == 'F' && rb(SECTOR + 83) == 'A'
+}
+
+priv fn mount() -> bool needs { Mmio } {
+    let lba = 0u32
+    while lba < 0x20000 {
+        if mshc_read(lba) && fat_ok() {
+            w32(0x03021F00, lba)
+            w32(0x03021F04, r16(SECTOR + 14))
+            w32(0x03021F08, rb(SECTOR + 13))
+            w32(0x03021F0C, r32(SECTOR + 36))
+            w32(0x03021F10, r32(SECTOR + 44))
+            let fat = lba + r16(SECTOR + 14)
+            let data = fat + rb(SECTOR + 16) * r32(SECTOR + 36)
+            w32(0x03021F14, fat)
+            w32(0x03021F18, data)
+            return true
+        }
+        if mshc_read(lba) && rb(SECTOR + 510) == 0x55 && (rb(SECTOR + 450) == 0x0B || rb(SECTOR + 450) == 0x0C) {
+            let start = r32(SECTOR + 454)
+            if mshc_read(start) && fat_ok() {
+                w32(0x03021F00, start)
+                w32(0x03021F04, r16(SECTOR + 14))
+                w32(0x03021F08, rb(SECTOR + 13))
+                w32(0x03021F0C, r32(SECTOR + 36))
+                w32(0x03021F10, r32(SECTOR + 44))
+                let fat = start + r16(SECTOR + 14)
+                w32(0x03021F14, fat)
+                w32(0x03021F18, fat + rb(SECTOR + 16) * r32(SECTOR + 36))
+                return true
+            }
+        }
+        lba += 2048
+    }
+    false
+}
+
+priv fn cluster_lba(cluster: u32) -> u32 needs { Mmio } {
+    rd(0x03021F18) + (cluster - 2) * rd(0x03021F08)
+}
+priv fn fat_next(cluster: u32) -> u32 needs { Mmio } {
+    let fat = rd(0x03021F14)
+    let off = cluster * 4
+    if !mshc_read(fat + off / 512) { return 0x0FFFFFFF }
+    r32(SECTOR + (off & 511)) & 0x0FFFFFFF
+}
+
+priv fn lower(c: u32) -> u32 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+priv fn put_str(dst: u32, src: u32, max: u32) -> u32 needs { Mmio } {
+    let i = 0u32
+    while i + 1 < max && rb(src + i) != 0 {
+        wb(dst + i, lower(rb(src + i)))
+        i += 1
+    }
+    wb(dst + i, 0)
+    i + 1
+}
+
+priv fn name_is(entry: u32, want: u32) -> bool needs { Mmio } {
+    let i = 0u32
+    while i < 11 {
+        let a = rb(entry + i)
+        let b = rb(want + i)
+        if b == 0 { return a == ' ' || a == 0 }
+        if lower(a) != lower(b) && !(a == ' ' && b == ' ') { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn add_track(cluster: u32, size: u32, mtime: u32, title: u32, artist: u32, album: u32) needs { Mmio } {
+    let n = rd(0x03021F20)
+    if n >= MAX_TRACKS { return }
+    let base = TRACKS + n * TRACK_BYTES
+    let str_at = rd(0x03021F24)
+    w32(base, cluster)
+    w32(base + 4, size)
+    w32(base + 8, mtime)
+    w32(base + 12, str_at)
+    str_at += put_str(STRINGS + str_at, title, 24)
+    w32(base + 16, str_at)
+    str_at += put_str(STRINGS + str_at, artist, 24)
+    w32(base + 20, str_at)
+    str_at += put_str(STRINGS + str_at, album, 24)
+    w32(base + 24, 0)
+    w32(base + 28, 0)
+    w32(0x03021F24, str_at)
+    w32(0x03021F20, n + 1)
+}
+
+priv fn scan_dir(cluster: u32, depth: u32) needs { Mmio } {
+    let cur = cluster
+    let guard = 0u32
+    while cur >= 2 && cur < 0x0FFFFFF8 && guard < 64 {
+        let s = 0u32
+        while s < rd(0x03021F08) {
+            if !mshc_read(cluster_lba(cur) + s) { return }
+            let e = 0u32
+            while e < 16 {
+                let ent = SECTOR + e * 32
+                let first = rb(ent)
+                let attr = rb(ent + 11)
+                if first == 0 { return }
+                if first != 0xE5 && attr != 0x0F && (attr & 0x08) == 0 {
+                    let cl = r16(ent + 26) | (r16(ent + 20) << 16)
+                    let size = r32(ent + 28)
+                    let mtime = r16(ent + 24) | (r16(ent + 22) << 16)
+                    if (attr & 0x10) != 0 && depth < 2 && rb(ent) != '.' {
+                        let back = cluster_lba(cur) + s
+                        scan_dir(cl, depth + 1)
+                        if !mshc_read(back) { return }
+                    } else if (attr & 0x10) == 0 {
+                        let ext0 = rb(ent + 8)
+                        let ext1 = rb(ent + 9)
+                        let ext2 = rb(ent + 10)
+                        if lower(ext0) == 'w' && lower(ext1) == 'a' && lower(ext2) == 'v' {
+                            let n = 0u32
+                            while n < 8 && rb(ent + n) != ' ' {
+                                wb(0x03021E00 + n, lower(rb(ent + n)))
+                                n += 1
+                            }
+                            wb(0x03021E00 + n, 0)
+                            add_track(cl, size, mtime, 0x03021E00, 0x03021E00, 0x03021E00)
+                        }
+                        if lower(ext0) == 'i' && lower(ext1) == 'd' && lower(ext2) == 'x' {
+                            w32(0x03021F28, cl)
+                            w32(0x03021F2C, size)
+                        }
+                        if lower(ext0) == 'd' && lower(ext1) == 'b' && rb(ent) == 'B' {
+                            w32(0x03021F30, cl)
+                            w32(0x03021F34, size)
+                            w32(0x03021F38, mtime)
+                        }
+                    }
+                }
+                e += 1
+            }
+            s += 1
+        }
+        cur = fat_next(cur)
+        guard += 1
+    }
+}
+
+priv fn load_index() -> bool needs { Mmio } {
+    let cl = rd(0x03021F28)
+    if cl < 2 { return false }
+    if !mshc_read(cluster_lba(cl)) { return false }
+    if rb(SECTOR) != 'P' || rb(SECTOR + 1) != 'U' || rb(SECTOR + 2) != 'L' || rb(SECTOR + 3) != 'S' { return false }
+    let n = r16(SECTOR + 8)
+    let i = 0u32
+    w32(0x03021F20, 0)
+    w32(0x03021F24, 0)
+    while i < n && i < MAX_TRACKS {
+        let rec = SECTOR + 16 + i * 48
+        if 16 + i * 48 + 48 > 512 { break }
+        add_track(r32(rec), r32(rec + 4), r32(rec + 8), rec + 16, rec + 28, rec + 40)
+        i += 1
+    }
+    rd(0x03021F20) > 0
+}
+
+priv fn progress(done: u32, total: u32) needs { Mmio } {
+    let y = 0u32
+    while y < LCD_H {
+        row_fill(GROUND)
+        if y >= 40 && y < 52 {
+            let x = 16u32
+            while x < 304 {
+                let on = total > 0 && (x - 16) * total / 288 < done
+                row_pixel(x, if on { BLOOD } else { MUTED })
+                x += 1
+            }
+        }
+        dma_row(y)
+        y += 1
+    }
+    draw_text(16, 20, STRINGS, INK, GROUND)
+}
+
+priv fn track_field(i: u32, field: u32) -> u32 needs { Mmio } {
+    STRINGS + rd(TRACKS + i * TRACK_BYTES + field)
+}
+
+priv fn same_text(a: u32, b: u32) -> bool needs { Mmio } {
+    let i = 0u32
+    while i < 24 {
+        if rb(a + i) != rb(b + i) { return false }
+        if rb(a + i) == 0 { return true }
+        i += 1
+    }
+    true
+}
+
+priv fn draw_list(title: u32, count: u32, sel: u32, kind: u32) needs { Mmio } {
+    let y = 0u32
+    while y < LCD_H {
+        row_fill(if y < 18 { BLOOD } else { GROUND })
+        dma_row(y)
+        y += 1
+    }
+    draw_text(8, 5, title, TAPE, BLOOD)
+    let row = 0u32
+    while row < 8 && row < count {
+        let yy = 24 + row * 16
+        let selected = row == sel
+        if selected {
+            let x = 0u32
+            while x < LCD_W {
+                row_pixel(x, BLOOD)
+                x += 1
+            }
+            let gy = 0u32
+            while gy < 12 {
+                dma_row(yy + gy)
+                gy += 1
+            }
+        }
+        let text = if kind == 0 { artist_name(row) } else if kind == 1 { album_name(row) } else { track_field(row, 12) }
+        draw_text(10, yy + 2, text, if selected { TAPE } else { INK }, if selected { BLOOD } else { GROUND })
+        row += 1
+    }
+}
+
+priv fn artist_name(index: u32) -> u32 needs { Mmio } {
+    let seen = 0u32
+    let i = 0u32
+    let n = rd(0x03021F20)
+    while i < n {
+        let name = track_field(i, 16)
+        let earlier = 0u32
+        let dup = false
+        let j = 0u32
+        while j < i {
+            if same_text(track_field(j, 16), name) { dup = true }
+            j += 1
+        }
+        if !dup {
+            if seen == index { return name }
+            seen += 1
+        }
+        i += 1
+    }
+    STRINGS
+}
+priv fn artist_count() -> u32 needs { Mmio } {
+    let seen = 0u32
+    let i = 0u32
+    while i < rd(0x03021F20) {
+        let name = track_field(i, 16)
+        let dup = false
+        let j = 0u32
+        while j < i {
+            if same_text(track_field(j, 16), name) { dup = true }
+            j += 1
+        }
+        if !dup { seen += 1 }
+        i += 1
+    }
+    seen
+}
+priv fn album_name(index: u32) -> u32 needs { Mmio } {
+    let artist = artist_name(rd(0x03021F40))
+    let seen = 0u32
+    let i = 0u32
+    while i < rd(0x03021F20) {
+        if same_text(track_field(i, 16), artist) {
+            let name = track_field(i, 20)
+            let dup = false
+            let j = 0u32
+            while j < i {
+                if same_text(track_field(j, 16), artist) && same_text(track_field(j, 20), name) { dup = true }
+                j += 1
+            }
+            if !dup {
+                if seen == index { return name }
+                seen += 1
+            }
+        }
+        i += 1
+    }
+    STRINGS
+}
+priv fn album_count() -> u32 needs { Mmio } {
+    let artist = artist_name(rd(0x03021F40))
+    let seen = 0u32
+    let i = 0u32
+    while i < rd(0x03021F20) {
+        if same_text(track_field(i, 16), artist) {
+            let name = track_field(i, 20)
+            let dup = false
+            let j = 0u32
+            while j < i {
+                if same_text(track_field(j, 16), artist) && same_text(track_field(j, 20), name) { dup = true }
+                j += 1
+            }
+            if !dup { seen += 1 }
+        }
+        i += 1
+    }
+    seen
+}
+priv fn song_index(row: u32) -> u32 needs { Mmio } {
+    let artist = artist_name(rd(0x03021F40))
+    let album = album_name(rd(0x03021F44))
+    let seen = 0u32
+    let i = 0u32
+    while i < rd(0x03021F20) {
+        if same_text(track_field(i, 16), artist) && same_text(track_field(i, 20), album) {
+            if seen == row { return i }
+            seen += 1
+        }
+        i += 1
+    }
+    0
+}
+priv fn song_count() -> u32 needs { Mmio } {
+    let artist = artist_name(rd(0x03021F40))
+    let album = album_name(rd(0x03021F44))
+    let seen = 0u32
+    let i = 0u32
+    while i < rd(0x03021F20) {
+        if same_text(track_field(i, 16), artist) && same_text(track_field(i, 20), album) { seen += 1 }
+        i += 1
+    }
+    seen
+}
+
+priv fn i2c_write(dev: u32, reg: u32, val: u32) -> bool needs { Mmio } {
+    wr(I2C0 + 0x1C, 0x7F)
+    wr(I2C0 + 0x00, 0x09)
+    wr(I2C0 + 0x100, dev | ((reg >> 16) & 0xFF) << 8 | ((reg >> 8) & 0xFF) << 16 | (reg & 0xFF) << 24)
+    wr(I2C0 + 0x104, 1 | (val << 8))
+    wr(I2C0 + 0x10, 6)
+    let n = 0u32
+    while (rd(I2C0 + 0x1C) & 4) == 0 && n < 10000 { n += 1 }
+    wr(I2C0 + 0x00, 0x11)
+    (rd(I2C0 + 0x1C) & 0x40) == 0
+}
+priv fn audio_hw() needs { Mmio } {
+    wr(GRF_GPIO2_C, 0x00030000)
+    wr(I2C0 + 0x04, 0x000E000E)
+    i2c_write(0x60, 0x020000, 0xF6)
+    i2c_write(0x66, 0x020000, 0xF6)
+    wr(I2S1 + 0x1C, 0)
+    wr(I2S1 + 0x20, 1)
+    wr(I2S1 + 0x00, 0x401F)
+    wr(I2S1 + 0x08, 0x00071F00)
+}
+
+priv fn play_track(index: u32) needs { Mmio } {
+    let cluster = rd(TRACKS + index * TRACK_BYTES)
+    let size = rd(TRACKS + index * TRACK_BYTES + 4)
+    audio_hw()
+    let sent = 0u32
+    let cur = cluster
+    let peak = 0u32
+    while cur >= 2 && cur < 0x0FFFFFF8 && sent < size {
+        let s = 0u32
+        while s < rd(0x03021F08) && sent < size {
+            if !mshc_read(cluster_lba(cur) + s) { return }
+            let i = 0u32
+            while i < 64 {
+                let sample = r16(SECTOR + 44 + i * 2)
+                wr(PCM + i * 4, sample | (sample << 16))
+                if sample > peak { peak = sample }
+                i += 1
+            }
+            wr(DMAC_CFGREG, 1)
+            wr(DMA_CH5, PCM)
+            wr(DMA_CH5 + 8, I2S_TXDR)
+            wr(DMA_CH5 + 0x18, 0x00100124 | (2 << 11) | (2 << 14) | (1 << 25))
+            wr(DMA_CH5 + 0x1C, 64)
+            wr(DMA_CH5 + 0x40, 0x840)
+            wr(DMA_CH5 + 0x44, 0x1007)
+            wr(DMAC_CHEN, 0x2020)
+            wr(I2S1 + 0x1C, 1)
+            let spins = 0u32
+            while (rd(DMAC_CHEN) & 0x20) != 0 && spins < 100000 { spins += 1 }
+            sent += 512
+            s += 1
+        }
+        cur = fat_next(cur)
+    }
+    w32(0x03021F48, peak)
+    w32(0x03021F4C, index)
+}
+
+priv fn draw_now() needs { Mmio } {
+    let index = rd(0x03021F4C)
+    let y = 0u32
+    while y < LCD_H {
+        row_fill(if y < 18 || y >= 150 { BLOOD } else { GROUND })
+        dma_row(y)
+        y += 1
+    }
+    draw_text(8, 5, STRINGS + 0, TAPE, BLOOD)
+    draw_text(10, 28, track_field(index, 12), INK, GROUND)
+    draw_text(10, 44, track_field(index, 16), MUTED, GROUND)
+    draw_text(10, 58, track_field(index, 20), MUTED, GROUND)
+    let bar = 0u32
+    let peak = rd(0x03021F48)
+    while bar < 32 {
+        let h = 4 + ((peak >> (bar & 7)) & 15)
+        let x = 8 + bar * 9
+        let yy = 0u32
+        while yy < h {
+            row_pixel(x, BLOOD)
+            row_pixel(x + 1, BLOOD)
+            row_pixel(x + 2, BLOOD)
+            dma_row(140 - yy)
+            yy += 1
+        }
+        bar += 1
+    }
+}
+
+priv fn draw_queue() needs { Mmio } {
+    let y = 0u32
+    while y < LCD_H {
+        row_fill(if y < 18 { BLOOD } else { GROUND })
+        dma_row(y)
+        y += 1
+    }
+    draw_text(8, 5, STRINGS, TAPE, BLOOD)
+    let i = 0u32
+    let n = rd(0x03021F50)
+    while i < n && i < 8 {
+        let t = rd(QUEUE + i * 4)
+        draw_text(10, 28 + i * 16, track_field(t, 12), INK, GROUND)
+        i += 1
+    }
+}
+
+priv fn panel_init() needs { Mmio } {
+    wr(CRU_GATE7, 0xFFFF0000)
+    wr(VOP_TIMING, 0x00001021)
+    wr(VOP_CON, 0x00000800)
+    gpio2_out(15, true)
+    delay_ms(20)
+    gpio2_out(15, false)
+    delay_ms(20)
+    gpio2_out(15, true)
+    delay_ms(20)
+    cmd(0x11)
+    delay_ms(20)
+    cmd(0x36)
+    dat(0x60)
+    cmd(0x3A)
+    dat(0x05)
+    cmd(0x21)
+    cmd(0x29)
+}
+
+priv fn seed_labels() needs { Mmio } {
+    wb(STRINGS + 0, 's')
+    wb(STRINGS + 1, 'c')
+    wb(STRINGS + 2, 'a')
+    wb(STRINGS + 3, 'n')
+    wb(STRINGS + 4, 'n')
+    wb(STRINGS + 5, 'i')
+    wb(STRINGS + 6, 'n')
+    wb(STRINGS + 7, 'g')
+    wb(STRINGS + 8, ' ')
+    wb(STRINGS + 9, 'l')
+    wb(STRINGS + 10, 'i')
+    wb(STRINGS + 11, 'b')
+    wb(STRINGS + 12, 'r')
+    wb(STRINGS + 13, 'a')
+    wb(STRINGS + 14, 'r')
+    wb(STRINGS + 15, 'y')
+    wb(STRINGS + 16, 0)
+}
+
+pub fn main() -> u8 {
+    provide { Mmio } {
+        wr(WDT_CRR, 0x76)
+        gpio2_out(6, true)
+        timer_init()
+        panel_init()
+        seed_labels()
+        progress(1, 4)
+        w32(0x03021F20, 0)
+        w32(0x03021F24, 32)
+        w32(0x03021F28, 0)
+        w32(0x03021F50, 0)
+        let mounted = mount()
+        progress(2, 4)
+        if mounted {
+            if !load_index() {
+                scan_dir(rd(0x03021F10), 0)
+            }
+        }
+        progress(4, 4)
+        let screen = 0u32
+        let sel = 0u32
+        loop {
+            if screen == 0 { draw_list(STRINGS, artist_count(), sel, 0) }
+            if screen == 1 { draw_list(STRINGS, album_count(), sel, 1) }
+            if screen == 2 { draw_list(STRINGS, song_count(), sel, 2) }
+            if screen == 3 { draw_now() }
+            if screen == 4 { draw_queue() }
+            let key = key_press()
+            if key == 4 && sel > 0 { sel -= 1 }
+            if key == 5 { sel += 1 }
+            if key == 1 {
+                if screen == 0 { w32(0x03021F40, sel); screen = 1; sel = 0 }
+                else if screen == 1 { w32(0x03021F44, sel); screen = 2; sel = 0 }
+                else if screen == 2 {
+                    let t = song_index(sel)
+                    let qn = rd(0x03021F50)
+                    w32(QUEUE + qn * 4, t)
+                    w32(0x03021F50, qn + 1)
+                    play_track(t)
+                    screen = 3
+                } else if screen == 3 { screen = 4 }
+            }
+            if key == 2 && screen > 0 { screen -= 1; sel = 0 }
+            if key == 3 { screen = 4 }
+            delay_ms(20)
+            if rd(WDT_CRR) == 0xFFFFFFFF { return 1 }
+            wr(WDT_CRR, 0x76)
+        }
+    }
+    0
+}
