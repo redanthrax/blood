@@ -1,0 +1,7 @@
+namespace cortex_m3_hello
+
+/// Minimal Cortex-M3 image: Reset_Handler prints `blood cortex-m3 ok` on the
+/// MPS2 UART, then this entry returns 0 and the runtime exits QEMU.
+pub fn main() -> u8 {
+    0
+}

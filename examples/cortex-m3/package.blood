@@ -1,0 +1,4 @@
+Package {
+    name: "cortex_m3_hello"
+    entry: "cortex_m3_hello.main"
+}
