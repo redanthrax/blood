@@ -51,6 +51,8 @@ pub struct LinkPlan {
     pub output_mode: LinkOutputMode = .Default
     pub header: Option<StagedSidecar> = .None
     pub symbol_order: Vec<str> = []
+    /// Link the RKnanoD map instead of the QEMU MPS2 map. Set for `--target rknanod`.
+    pub cm3_device: bool = false
 }
 
 /// POSIX mode policy applied to the staged primary link output before publication.

@@ -97,6 +97,7 @@ pub fn cdylib_parent_scopes(binding: str) -> Vec<str> {
 /// Normalize a CLI `--target` spelling (short name like `windows-x64` or an LLVM triple)
 /// to its canonical LLVM triple; unrecognized spellings pass through so close/emit reject them cleanly.
 pub fn resolve_cli_target(raw: str) -> str {
+    if raw.trim() == "rknanod" { return "thumbv7m-none-eabi" }
     try { blood.drive_core.Target.parse(raw)?.triple() } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => raw.clone() }
 }
 

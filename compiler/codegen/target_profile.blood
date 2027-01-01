@@ -944,7 +944,7 @@ priv fn triple_env_matches(os: TargetOsKind, env: ParsedEnv) -> bool {
 priv fn triple_shortcut(name: str) -> Option<LlvmTarget> {
     if name == "wasm32" { return .Some(LlvmTarget.Wasm32Unknown) }
     if name == "wasi" || name == "wasip1" { return .Some(LlvmTarget.Wasm32Wasi) }
-    if name == "cortex-m3" { return .Some(LlvmTarget.ThumbV7MNone) }
+    if name == "cortex-m3" || name == "rknanod" { return .Some(LlvmTarget.ThumbV7MNone) }
     for p in TARGET_PROFILES {
         if p.triple() == name {
             break Option.Some(p.target)
@@ -976,7 +976,9 @@ pub fn compiler.target_from_name_or_triple(text: str) -> Option<TargetSpec> {
 /// version or omit it; `-simulator` selects the simulator slice and `-macabi` selects Mac
 /// Catalyst. Rejects short names like `wasm32-unknown` and unsupported combinations.
 pub fn compiler.target_from_triple(triple: str) -> Option<LlvmTarget> {
-    let .Some(value) = parse_triple(triple.trim()) else { return .None }
+    let name = triple.trim()
+    if name == "rknanod" || name == "cortex-m3" { return .Some(LlvmTarget.ThumbV7MNone) }
+    let .Some(value) = parse_triple(name) else { return .None }
     .Some(value.llvm_target())
 }
 

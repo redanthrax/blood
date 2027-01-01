@@ -1,34 +1,33 @@
-/* Rockchip RKnanoD Core 0 map. Code at 0x03050000; data RAM 0x03004000-0x0304C000.
- * High RAM 0x0307A000-0x0309EFFF and Core 1 RAM 0x01000000-0x0105FFFF stay reserved. */
+/* Rockchip RKnanoD Core 0 map. Code at 0x03050000. The IDB loader reads the
+ * vector table at the start of data (0x03004000) and sets SP from it. The stack
+ * grows down through the 16 KiB below that address. Data and BSS end before
+ * 0x0304A000, where the loader runs while it clears BSS. */
 ENTRY(Reset_Handler)
 
 MEMORY
 {
   CODE (rx)  : ORIGIN = 0x03050000, LENGTH = 0x30000
-  RAM  (rwx) : ORIGIN = 0x03004000, LENGTH = 0x48000
+  RAM  (rwx) : ORIGIN = 0x03004000, LENGTH = 0x46000
 }
 
-_estack = 0x0304C000;
+_estack = 0x03004000;
 
 SECTIONS
 {
-  .vectors : {
-    KEEP(*(.vectors))
-  } > RAM
-
   .text : {
     *(.text*)
     *(.rodata*)
     . = ALIGN(4);
-    _sidata = .;
   } > CODE
 
-  .data : AT (_sidata) {
+  .data : {
     _sdata = .;
+    KEEP(*(.vectors))
     *(.data*)
     . = ALIGN(4);
     _edata = .;
-  } > RAM
+  } > RAM AT > CODE
+  _sidata = LOADADDR(.data);
 
   .bss (NOLOAD) : {
     _sbss = .;

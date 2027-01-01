@@ -9,6 +9,8 @@ namespace blood.drive_core;
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub struct Target {
     priv spec: compiler.TargetSpec,
+    /// RKnanoD memory map (`--target rknanod`). Other targets leave this false.
+    priv cm3_device: bool = false,
 }
 
 /// Apple Silicon macOS.
@@ -171,6 +173,9 @@ pub fn Target.is_android(t: Target) -> bool {
 /// ignored; any other spelling fails `Unrecognized`.
 pub fn Target.parse(text: str) -> Target fails { TargetInvalid } {
     let name: str = text.trim()
+    if name == "rknanod" {
+        return Target { spec: compiler.TargetSpec.ThumbV7M, cm3_device: true }
+    }
     match compiler.target_from_name_or_triple(name) {
         .Some(value) => Target { spec: value },
         Option.None => fail TargetInvalid.Unrecognized { text: name.clone() },
@@ -191,6 +196,9 @@ pub fn Target.triple(t: Target) -> str {
     t.spec.triple()
 }
 
+/// Whether this Cortex-M3 build links the RKnanoD map (code at `0x03050000`).
+pub fn Target.cm3_rknanod(t: Target) -> bool { t.cm3_device }
+
 /// The short target names accepted by `--target`, read directly from `compiler.TARGET_PROFILES`
 /// so diagnostics never drift from the parser.
 pub fn supported_target_names() -> Vec<str> {
@@ -198,6 +206,7 @@ pub fn supported_target_names() -> Vec<str> {
     for p in compiler.TARGET_PROFILES {
         out.push(p.spelling())
     }
+    out.push("rknanod")
     out
 }
 

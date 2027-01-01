@@ -54,8 +54,9 @@ Core 1 RAM stay reserved: the first firmware load must not consume them.
 
 QEMU proof uses `mps2-an385` (Cortex-M3). That board maps code at `0x00000000`
 and SRAM at `0x20000000`. This port's `blood build --target cortex-m3` links the
-MPS2 map so the QEMU proof can boot. `compiler/rt/cortex-m3/rknanod.ld` is the
-RKnanoD device map for the later spike.
+MPS2 map so the QEMU proof can boot. `blood build --target rknanod` links the
+same Cortex-M3 target against the RKnanoD map: code at `0x03050000`, vector
+table at `0x03004000`, stack growing down from `0x03004000`.
 
 ## Runtime (`core`)
 

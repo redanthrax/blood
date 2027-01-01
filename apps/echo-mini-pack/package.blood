@@ -1,0 +1,4 @@
+Package {
+    name: "echo_mini_pack"
+    entry: "echo_mini_pack.main"
+}

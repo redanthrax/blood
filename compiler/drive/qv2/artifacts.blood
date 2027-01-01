@@ -1013,6 +1013,7 @@ priv fn qv2_binary_archived(
         debug_symbols: has_symbols, kind, export_symbols: export_symbols.clone(), state_abi,
         rt_prefix: rt_prefix.clone(), thinlto_cache_dir: shared_thinlto, wasm_stack_size,
         knobs: plan_knobs, output_mode, header: plan_header, symbol_order,
+        cm3_device: cmd is .Build { target, .. } && target.trim() == "rknanod",
     }
     let native_host_cache: Option<str> = if blood.emit.emit_receipt_oracle(cold_oracle) {
         .None

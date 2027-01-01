@@ -85,7 +85,8 @@ priv fn link_open_scratch(plan: LinkPlan, pid: i32, nonce: u64, inputs: LinkInpu
     }
     if plan.target.llvm_target() is compiler.LlvmTarget.ThumbV7MNone {
         try {
-            write_rsp(path_join_sep(scratch_dir.clone(), "cortex-m3.ld"), compiler.cortex_m3_qemu_ld())?
+            let script = if plan.cm3_device { compiler.cortex_m3_rknanod_ld() } else { compiler.cortex_m3_qemu_ld() }
+            write_rsp(path_join_sep(scratch_dir.clone(), "cortex-m3.ld"), script)?
         } catch {
             std.os.Errno { code } => {
                 match move pinned_pe {

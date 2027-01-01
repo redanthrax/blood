@@ -49,8 +49,17 @@ pub fn emit_cortex_m3_rt_ir(rt: RtInput) -> str fails { BodyGap } {
         "define hidden ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0 {\nentry:\n  %r = call ptr @memcpy(ptr %dst, ptr %src, i32 %n)\n  ret ptr %r\n}\n",
     )
     let with_start = replaced.clone()
+    with_start.push(cortex_m3_mmio_ir())
     with_start.push(cortex_m3_startup_ir())
     with_start
+}
+
+/// Volatile 32-bit MMIO hooks the Echo Mini drivers call. Addresses stay in the low 32 bits.
+priv fn cortex_m3_mmio_ir() -> str {
+    let s = "\n; Cortex-M3 MMIO\n"
+    s.push("define i32 @blood_cm3_mmio_read32(i32 %addr) #0 {\nentry:\n  %p = inttoptr i32 %addr to ptr\n  %v = load volatile i32, ptr %p, align 4\n  ret i32 %v\n}\n")
+    s.push("define void @blood_cm3_mmio_write32(i32 %addr, i32 %val) #0 {\nentry:\n  %p = inttoptr i32 %addr to ptr\n  store volatile i32 %val, ptr %p, align 4\n  ret void\n}\n")
+    s
 }
 
 priv fn cortex_m3_write_ir(link: str) -> str {
@@ -136,5 +145,5 @@ pub fn cortex_m3_qemu_ld() -> str {
 
 /// RKnanoD Core 0 linker script for a later device spike.
 pub fn cortex_m3_rknanod_ld() -> str {
-    "ENTRY(Reset_Handler)\nMEMORY {\n  CODE (rx) : ORIGIN = 0x03050000, LENGTH = 0x30000\n  RAM (rwx) : ORIGIN = 0x03004000, LENGTH = 0x48000\n}\n_estack = 0x0304C000;\nSECTIONS {\n  .vectors : { KEEP(*(.vectors)) } > RAM\n  .text : { *(.text*) *(.rodata*) . = ALIGN(4); _sidata = .; } > CODE\n  .data : AT (_sidata) { _sdata = .; *(.data*) . = ALIGN(4); _edata = .; } > RAM\n  .bss (NOLOAD) : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM\n  .heap (NOLOAD) : { . = ALIGN(16); __blood_cm3_heap_base = .; . = 0x0304A000; __blood_cm3_heap_end = .; } > RAM\n  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) }\n}\n"
+    "ENTRY(Reset_Handler)\nMEMORY {\n  CODE (rx) : ORIGIN = 0x03050000, LENGTH = 0x30000\n  RAM (rwx) : ORIGIN = 0x03004000, LENGTH = 0x46000\n}\n_estack = 0x03004000;\nSECTIONS {\n  .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > CODE\n  .data : { _sdata = .; KEEP(*(.vectors)) *(.data*) . = ALIGN(4); _edata = .; } > RAM AT > CODE\n  _sidata = LOADADDR(.data);\n  .bss (NOLOAD) : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM\n  .heap (NOLOAD) : { . = ALIGN(16); __blood_cm3_heap_base = .; . = 0x0304A000; __blood_cm3_heap_end = .; } > RAM\n  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) }\n}\n"
 }
