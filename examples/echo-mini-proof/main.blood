@@ -1,8 +1,10 @@
-/// Minimal Echo Mini boot proof: power hold, backlight on, watchdog fed, hang.
+/// Minimal Echo Mini boot proof: power hold, PLL, backlight on, watchdog fed.
 ///
-/// Startup facts from echo-mini-newfw (MIT): GPIO2.6 high keeps power, GPIO2.4
-/// high is full backlight, watchdog kick is 0x76 at 0x4012000C. The IDB loader
-/// clears BSS while it runs at 0x0304A000, so the packed BSS must end before that.
+/// Startup facts from echo-mini-newfw (MIT) and EchoPod hardware notes:
+/// GPIO2.6 high keeps power, GPIO2.4 high is full backlight, the IDB loader
+/// clears BSS while it runs at 0x0304A000. Full brightness is a GPIO drive,
+/// not PWM. The boot ROM starts the core near 24 MHz; this proof switches
+/// the PLL the same way newfw does, then lights the backlight.
 namespace echo_mini_proof
 
 priv extern service Mmio {
@@ -14,10 +16,26 @@ priv const GPIO2: u32 = 0x50030000
 priv const GPIO_DR: u32 = 0x00
 priv const GPIO_DDR: u32 = 0x04
 priv const GRF_GPIO2_B: u32 = 0x50010044
+priv const GRF_INTER_CON0: u32 = 0x500100C4
 priv const WDT_CRR: u32 = 0x4012000C
+priv const CRU_PLL_CON0: u32 = 0x40180000
+priv const CRU_PLL_CON1: u32 = 0x40180004
+priv const CRU_PLL_CON2: u32 = 0x40180008
+priv const CRU_MODE_CON: u32 = 0x40180010
+priv const CRU_CLKSEL0: u32 = 0x40180014
+priv const CRU_CLKSEL1: u32 = 0x40180018
+priv const PLL_LOCK: u32 = 0x400
+priv const SYST_CSR: u32 = 0xE000E010
+priv const SYST_RVR: u32 = 0xE000E014
+priv const SYST_CVR: u32 = 0xE000E018
 
 priv fn wr(addr: u32, value: u32) needs { Mmio } { Mmio.write(addr, value) }
 priv fn rd(addr: u32) -> u32 needs { Mmio } { Mmio.read(addr) }
+
+priv fn spin(n: u32) {
+    let i = 0u32
+    while i < n { i += 1 }
+}
 
 priv fn gpio2_high(pin: u32) needs { Mmio } {
     let sh = (pin & 7) * 2
@@ -26,10 +44,46 @@ priv fn gpio2_high(pin: u32) needs { Mmio } {
     wr(GPIO2 + GPIO_DR, rd(GPIO2 + GPIO_DR) | (1 << pin))
 }
 
+priv fn clock_pll_200() needs { Mmio } {
+    wr(CRU_MODE_CON, 0x00010000)
+    wr(CRU_CLKSEL0, 0xFFFF0000)
+    wr(CRU_CLKSEL1, 0x03000000)
+    wr(CRU_PLL_CON1, 0x80008000)
+    wr(CRU_PLL_CON1, 0x40004000)
+    wr(CRU_PLL_CON2, 0x08000000)
+    wr(CRU_PLL_CON0, 0xFFFF3064)
+    wr(CRU_PLL_CON1, 0x11FF1042)
+    wr(CRU_PLL_CON2, 0x08000000)
+    wr(CRU_PLL_CON1, 0x40000000)
+    let n = 0u32
+    while (rd(CRU_PLL_CON1) & PLL_LOCK) == 0 && n < 2400000 { n += 1 }
+    wr(GRF_INTER_CON0, 0xF0403040)
+    wr(CRU_CLKSEL0, 0xFFFF1001)
+    spin(2000)
+    wr(CRU_CLKSEL1, 0x03000200)
+    spin(2000)
+    let tries = 0u32
+    while tries < 10 {
+        wr(CRU_MODE_CON, 0x00010001)
+        spin(2000)
+        if (rd(CRU_MODE_CON) & 1) != 0 { break }
+        tries += 1
+    }
+}
+
+priv fn systick_start() needs { Mmio } {
+    wr(SYST_CSR, 0)
+    wr(SYST_RVR, 0xFFFFFF)
+    wr(SYST_CVR, 0)
+    wr(SYST_CSR, 5)
+}
+
 pub fn main() -> u8 {
     provide { Mmio } {
         wr(WDT_CRR, 0x76)
         gpio2_high(6)
+        clock_pll_200()
+        systick_start()
         gpio2_high(4)
         loop {
             wr(WDT_CRR, 0x76)
