@@ -1,0 +1,2 @@
+/// Keep the Echo Mini replay suite outside the compiler bootstrap workspace.
+Workspace { members: ["."] }

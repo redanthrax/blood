@@ -26,7 +26,7 @@ The loader checks the `RKnanoFW` header and its copy at `fw_end`, copies overlay
 - CRU / PLL lock
 - GPIO2 data, direction, and iomux at `0x50010040`, including backlight pin 4 and power-hold pin 6
 - VOP command/data path and ST7789 320x170 panel, row offset 35
-- SARADC key ladder
+- SARADC key ladder, with conversion busy timing, a held DATA latch, and RC settle so a press walks neighbour keys. BACK also chatters across the MENU threshold, which is why a BACK-only hold does not return while an any-key hold still does
 - SysTick and TIMER1
 - Watchdog kick and expiry
 - eMMC DesignWare reads from a disk image; writes are refused and logged
@@ -43,6 +43,8 @@ Each VOP command or data byte adds `--panel-ns` (default 80 ns) of bus time. Eac
 
 Hardware calibration is not done yet. The player image is on the device awaiting Gary. Do not treat emulator milliseconds as matched until the bench image has been read on hardware and the table is within 10-15%.
 
+The watchdog first timeout follows pclk: 2.68 s at 200 MHz, and longer while the core is on the 24 MHz crystal. `clock_init` in the bisect images switches the core to that crystal and leaves it there.
+
 Regression budgets, checked before an image goes to Gary once hardware numbers exist: key-edge to pixel under 16 ms, and a full redraw under the hardware full-redraw time plus 15%.
 
 ## Not modeled
@@ -54,4 +56,10 @@ Regression budgets, checked before an image goes to Gary once hardware numbers e
 - Exact panel and eMMC analog timing
 - newfw UI after a test image returns, unless that return path itself runs far enough to draw
 
-A hang is logged when Unicorn faults, the PC sticks, or the watchdog expires.
+Power-on SRAM is filled with a non-zero pattern. The loader still clears BSS. Unmapped fetches and data accesses stop the run as a hang.
+
+The stop line includes `fbhash`, header/body/footer region CRCs, and body `ink` for the replay suite.
+
+A hang is logged when Unicorn faults, the PC sticks, an access misses mapped memory, or the watchdog expires.
+
+Functional replay: `tools/echo-mini-replay/README.md`.

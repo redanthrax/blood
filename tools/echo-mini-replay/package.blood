@@ -1,0 +1,7 @@
+/// Scripted Echo Mini functional replay: key scripts, screen hashes, and a FAT32 test library.
+Package {
+    name: "echo_mini_replay"
+    src: "src"
+    entry: "echo_mini_replay.main"
+    caps: [.Fs, .Process, .Stdio, .Env, .Net, .Clock, .Random]
+}

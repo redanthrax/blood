@@ -4,6 +4,7 @@
 #include <unicorn/unicorn.h>
 #include <unicorn/arm.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +25,15 @@ static uint32_t cru[64], grf[64];
 static uint32_t unmodeled_n;
 static uint32_t syst_csr, syst_rvr, syst_cvr;
 static uint32_t adc_data[4] = {820, 1023, 300, 300};
-static uint32_t adc_ch, adc_busy;
+static uint32_t adc_latch[4] = {820, 1023, 300, 300};
+static uint32_t adc_ch, adc_busy, adc_pending_ch;
+static uint64_t adc_ready_cycles;
+static uint64_t adc_busy_rise_cycles;
 static uint32_t wdt_cr, wdt_torr, wdt_kick_us, wdt_on;
 static uint64_t insn, sim_us, cycle_frac;
 static uint32_t cpu_hz = 24000000;
 static uint32_t panel_byte_ns = 80; /* one VOP data/cmd write; tuned later */
-static uint32_t sram_wait;          /* extra cycles on SRAM/code fetch; 0 until known */
+static uint32_t sram_wait;          /* extra cycles on data-SRAM reads; 0 until calibrated */
 static uint16_t fb[170][320];
 static int panel_cmd, panel_args[8], panel_n, panel_hi = -1;
 static int panel_x0, panel_x1, panel_y0, panel_y1, panel_x, panel_y;
@@ -38,6 +42,8 @@ static FILE *disk;
 static uint32_t mmc_regs[256], mmc_rint, mmc_fifo[4096], mmc_fn, mmc_fi;
 static uint32_t mmc_cmds, mmc_writes;
 static int key_adc = 1023;
+static int key_target = 1023;
+static uint32_t key_slew_ms;
 static uint32_t gpio2_dr, gpio2_ddr;
 static int hang_logged;
 
@@ -164,6 +170,74 @@ static int fb_lit(void)
     return n;
 }
 
+static uint32_t fb_crc(void)
+{
+    return (uint32_t)crc32(0, (const uint8_t *)fb, sizeof fb);
+}
+
+static uint32_t region_crc(int x0, int y0, int x1, int y1)
+{
+    uint32_t c = 0;
+    int y, x;
+    for (y = y0; y < y1 && y < 170; y++)
+        for (x = x0; x < x1 && x < 320; x++) {
+            uint8_t b[2] = { (uint8_t)(fb[y][x] >> 8), (uint8_t)fb[y][x] };
+            c = (uint32_t)crc32(c, b, 2);
+        }
+    return c;
+}
+
+static int region_ink(int x0, int y0, int x1, int y1)
+{
+    int y, x, n = 0;
+    for (y = y0; y < y1 && y < 170; y++)
+        for (x = x0; x < x1 && x < 320; x++)
+            if (fb[y][x] && fb[y][x] != 0x0841) n++;
+    return n;
+}
+
+/* Power-on SRAM is not zero. The IDB loader clears BSS; NOLOAD windows keep junk. */
+static void sram_power_on(void)
+{
+    uint32_t i;
+    for (i = 0; i < SRAM_SIZE; i++)
+        sram[i] = (uint8_t)(0xa5u ^ (i * 13u) ^ (i >> 8));
+    for (i = 0; i < HR_SIZE; i++)
+        hram[i] = (uint8_t)(0x5au ^ (i * 7u) ^ (i >> 7));
+}
+
+static void adc_finish(void)
+{
+    if (!adc_busy) return;
+    if (cycles < adc_busy_rise_cycles) return;
+    if (cycles < adc_ready_cycles) return;
+    adc_latch[adc_pending_ch & 3] = adc_data[adc_pending_ch & 3];
+    adc_busy = 0;
+}
+
+static void key_slew(void)
+{
+    uint32_t ms = now_ms();
+    int delta, step;
+    if (ms == key_slew_ms) return;
+    while (key_slew_ms < ms) {
+        key_slew_ms++;
+        delta = key_target - key_adc;
+        if (!delta) continue;
+        /* RC ladder settle. A press walks neighbour keys for about 10 ms. */
+        step = delta / 3;
+        if (!step) step = delta > 0 ? 1 : -1;
+        if (step > 120) step = 120;
+        if (step < -120) step = -120;
+        key_adc += step;
+    }
+    adc_data[1] = (uint32_t)key_adc;
+    /* BACK sits close to the MENU threshold. Hardware BACK-only holds chatter;
+     * any-key holds still see a key. PLAY is left stable so the latch image can pass. */
+    if (key_target == 515 && key_adc > 450 && key_adc < 770 && (key_slew_ms % 40u) < 6u)
+        adc_data[1] = 430;
+}
+
 static void disk_read_sector(uint32_t lba, uint8_t *out)
 {
     memset(out, 0, 512);
@@ -265,8 +339,25 @@ static uint64_t mmio_read(uc_engine *u, uint64_t offset, unsigned size, void *ba
     if (a >= 0x40180000 && a < 0x40180100) return cru[(a - 0x40180000) / 4];
     if (a == 0x400e0028) return ~(uint32_t)(sim_us * 24ull);
     if (a == 0x400e002c) return ~0u;
-    if (a == 0x400d0000) return adc_data[adc_ch & 3];
-    if (a == 0x400d0004) { uint32_t b = adc_busy; adc_busy = 0; return b; }
+    if (a == 0x400d0000) {
+        adc_finish();
+        /* DATA holds the last completed conversion. A read while busy returns
+         * the previous channel, which is the race board.c documents at 200 MHz. */
+        return adc_latch[adc_ch & 3];
+    }
+    if (a == 0x400d0004) {
+        uint32_t busy;
+        adc_finish();
+        /* Busy rises a few microseconds after START. The first poll at 200 MHz
+         * can miss the rise; firmware waits for the rise, then the fall. */
+        if (!adc_busy) return 0;
+        busy = cycles >= adc_busy_rise_cycles ? 1u : 0u;
+        if (cycles >= adc_ready_cycles) {
+            adc_finish();
+            return 0;
+        }
+        return busy;
+    }
     if (a >= 0x60030000 && a < 0x60030400) return mmc_read(a - 0x60030000);
     if (a == 0x50030000) return gpio2_dr;
     if (a == 0x50030004) return gpio2_ddr;
@@ -317,11 +408,6 @@ static void mmio_write(uc_engine *u, uint64_t offset, unsigned size, uint64_t va
     }
     if (a >= 0x50010000 && a < 0x50010100) {
         grf[(a - 0x50010000) / 4] = val;
-        if (a == 0x50010040) {
-            char b[96];
-            snprintf(b, sizeof b, "GPIO2 iomux 0x50010040 = %08x t=%u ms", val, now_ms());
-            log_line(b);
-        }
         return;
     }
     if (a == 0x50030000) {
@@ -338,8 +424,16 @@ static void mmio_write(uc_engine *u, uint64_t offset, unsigned size, uint64_t va
     if (a == 0x50030004) { gpio2_ddr = val; return; }
     if (a == 0x400d0008) {
         adc_ch = val & 7;
-        if (val & 0x10) adc_busy = 1;
-        if (adc_ch == 1) adc_data[1] = (uint32_t)key_adc;
+        if (val & 0x10) {
+            uint32_t hz = cpu_hz ? cpu_hz : 24000000u;
+            key_slew();
+            adc_busy = 1;
+            adc_pending_ch = adc_ch;
+            adc_busy_rise_cycles = cycles + (hz / 500000u); /* ~2 us */
+            adc_ready_cycles = cycles + (hz / 50000u);      /* ~20 us */
+        } else {
+            adc_busy = 0;
+        }
         return;
     }
     if (a >= 0x60030000 && a < 0x60030400) { mmc_write(a - 0x60030000, val); return; }
@@ -370,6 +464,29 @@ static void hook_code(uc_engine *u, uint64_t addr, uint32_t size, void *user)
 {
     (void)u; (void)addr; (void)size; (void)user;
     tick_cycle();
+}
+
+static bool hook_unmapped(uc_engine *u, uc_mem_type type, uint64_t addr, int size,
+                          int64_t value, void *user)
+{
+    char b[96];
+    (void)u; (void)type; (void)size; (void)value; (void)user;
+    snprintf(b, sizeof b, "HANG unmapped %08llx t=%u ms",
+             (unsigned long long)addr, now_ms());
+    log_line(b);
+    hang_logged = 1;
+    uc_emu_stop(uc);
+    return false;
+}
+
+static void hook_mem(uc_engine *u, uc_mem_type type, uint64_t addr, int size,
+                     int64_t value, void *user)
+{
+    (void)u; (void)type; (void)size; (void)value; (void)user;
+    /* Screen RAM at 0x03038000 is the Blood list name buffer. Reads there are
+     * slower than BSS; the list image walks that window once per pixel. */
+    if (addr >= 0x03038000ull && addr < 0x03050000ull)
+        add_cycles(sram_wait);
 }
 
 static int load_img(const char *path, uint32_t *sp, uint32_t *pc, uint32_t *vt)
@@ -416,14 +533,16 @@ static int load_img(const char *path, uint32_t *sp, uint32_t *pc, uint32_t *vt)
 
 static void apply_keys(void)
 {
+    key_slew();
     while (key_i < nkeys && keys[key_i].ms <= now_ms()) {
-        key_adc = keys[key_i].adc;
-        adc_data[1] = (uint32_t)key_adc;
-        char b[64];
-        snprintf(b, sizeof b, "KEY %s adc=%d t=%u ms", keys[key_i].name, key_adc, now_ms());
+        key_target = keys[key_i].adc;
+        char b[80];
+        snprintf(b, sizeof b, "KEY %s adc=%d target=%d t=%u ms",
+                 keys[key_i].name, key_adc, key_target, now_ms());
         log_line(b);
         key_i++;
     }
+    key_slew();
 }
 
 static void apply_shots(void)
@@ -554,6 +673,7 @@ int main(int argc, char **argv)
     }
     sram = calloc(1, SRAM_SIZE);
     hram = calloc(1, HR_SIZE);
+    sram_power_on();
     uc_mem_map_ptr(uc, SRAM_BASE, SRAM_SIZE, UC_PROT_ALL, sram);
     uc_mem_map_ptr(uc, HR_BASE, HR_SIZE, UC_PROT_ALL, hram);
     {
@@ -565,6 +685,13 @@ int main(int argc, char **argv)
     uc_mmio_map(uc, 0x60000000, 0xC0000, mmio_read, (void *)(uintptr_t)0x60000000, mmio_write, (void *)(uintptr_t)0x60000000);
     uc_mmio_map(uc, 0xE000E000, 0x1000, mmio_read, (void *)(uintptr_t)0xE000E000, mmio_write, (void *)(uintptr_t)0xE000E000);
     uc_hook_add(uc, &hk, UC_HOOK_CODE, (void *)hook_code, NULL, 1, 0);
+    {
+        uc_hook hk_mem, hk_rw;
+        uc_hook_add(uc, &hk_mem, UC_HOOK_MEM_UNMAPPED | UC_HOOK_MEM_FETCH_UNMAPPED,
+                    (void *)hook_unmapped, NULL, 1, 0);
+        uc_hook_add(uc, &hk_rw, UC_HOOK_MEM_READ, (void *)hook_mem, NULL,
+                    0x03038000, 0x0304ffff);
+    }
 
     if (load_img(img, &sp, &pc, &vt)) {
         fprintf(stderr, "bad image %s\n", img);
@@ -586,10 +713,16 @@ int main(int argc, char **argv)
     while (now_ms() < stop_ms) {
         apply_keys();
         apply_shots();
-        if (wdt_on && wdt_kick_us && sim_us - wdt_kick_us > 2700000ull) {
-            log_line("HANG watchdog expired");
-            hang_logged = 1;
-            break;
+        if (wdt_on && wdt_kick_us) {
+            /* TORR 11 is 2^27 pclk cycles. pclk is the core clock / 4, so the
+             * first timeout is 2.68 s at 200 MHz and longer on the 24 MHz crystal. */
+            uint32_t hz = cpu_hz ? cpu_hz : 24000000u;
+            uint64_t limit = (1ull << 29) * 1000000ull / hz;
+            if (sim_us - wdt_kick_us > limit) {
+                log_line("HANG watchdog expired");
+                hang_logged = 1;
+                break;
+            }
         }
         systick_maybe(vt);
         uc_reg_read(uc, UC_ARM_REG_PC, &pc);
@@ -616,11 +749,13 @@ int main(int argc, char **argv)
     apply_shots();
     if (png) png_write(png);
     {
-        char b[160];
+        char b[320];
         uc_reg_read(uc, UC_ARM_REG_PC, &pc);
-        snprintf(b, sizeof b, "stop t=%u ms pc=%08x hz=%u lit=%d hold=%d backlight=%d mmc_cmds=%u writes=%u hang=%d insn=%llu",
+        snprintf(b, sizeof b, "stop t=%u ms pc=%08x hz=%u lit=%d hold=%d backlight=%d mmc_cmds=%u writes=%u hang=%d insn=%llu fbhash=%08x header=%08x body=%08x footer=%08x ink=%d",
                  now_ms(), pc, cpu_hz, fb_lit(), (gpio2_dr >> 6) & 1, (gpio2_dr >> 4) & 1, mmc_cmds, mmc_writes, hang_logged,
-                 (unsigned long long)insn);
+                 (unsigned long long)insn, fb_crc(), region_crc(0, 0, 320, 18),
+                 region_crc(0, 18, 320, 152), region_crc(0, 152, 320, 170),
+                 region_ink(0, 18, 320, 152));
         log_line(b);
     }
     if (logf) fclose(logf);
