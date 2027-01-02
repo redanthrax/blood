@@ -41,6 +41,7 @@ priv const GPIO_DR: u32 = 0x00
 priv const GPIO_DDR: u32 = 0x04
 priv const GPIO_EXT: u32 = 0x50
 priv const GRF_GPIO0_C: u32 = 0x50010008
+priv const GRF_GPIO2_A: u32 = 0x50010040
 priv const GRF_GPIO2_B: u32 = 0x50010044
 priv const GRF_GPIO2_C: u32 = 0x50010048
 priv const WDT_CRR: u32 = 0x4012000C
@@ -107,15 +108,15 @@ priv fn gpio_out(base: u32, pin: u32) needs { Mmio } {
 }
 
 priv fn gpio2_mux(pin: u32, func: u32) needs { Mmio } {
-    let reg = if pin < 8 { GRF_GPIO2_B } else { GRF_GPIO2_C }
+    let reg = if pin < 8 { GRF_GPIO2_A } else if pin < 16 { GRF_GPIO2_B } else { GRF_GPIO2_C }
     let sh = (pin & 7) * 2
     wr(reg, (3 << (16 + sh)) | (func << sh))
 }
 
 priv fn gpio2_out(pin: u32, high: bool) needs { Mmio } {
     gpio2_mux(pin, 0)
-    gpio_out(GPIO2, pin)
     gpio_bit(GPIO2, pin, high)
+    gpio_out(GPIO2, pin)
 }
 
 priv fn cmd(c: u32) needs { Mmio } { wr(VOP_CMD, c) }
